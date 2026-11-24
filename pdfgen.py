@@ -1,0 +1,82 @@
+"""Stamp a guest name onto page 1 of an invite PDF (Gujarati shaped via PyMuPDF insert_htmlbox)."""
+import html
+import json
+import re
+from pathlib import Path
+
+import pymupdf
+
+APP = Path(__file__).parent
+CONFIG_PATH = APP / "config.json"
+OUT = APP / "out"
+FONTS = {  # key -> (css family, file, weight)
+    "noto": ("NotoGuj", "NotoSansGujarati.ttf", "bold"),
+    "hind": ("HindVad", "HindVadodara-SemiBold.ttf", "normal"),
+}
+ALIGNS = {"left", "center", "right"}
+_archive = pymupdf.Archive(str(APP / "fonts"))
+
+
+def load_config() -> dict:
+    return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+
+
+def save_defaults(**defaults) -> None:
+    cfg = load_config()
+    cfg["defaults"].update(defaults)
+    CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _css(font: str, align: str, size: float, color: str) -> str:
+    rules = "".join(f"@font-face{{font-family:{fam};src:url({file});}}" for fam, file, _ in FONTS.values())
+    fam, _, weight = FONTS[font]
+    return (rules + f"div{{font-family:{fam};font-weight:{weight};color:{color};"
+            f"font-size:{size}pt;line-height:1;text-align:{align};white-space:nowrap;}}")
+
+
+def safe_name(s: str) -> str:
+    return re.sub(r'[\\/:*?"<>|\s]+', "_", s).strip("_")[:80] or "guest"
+
+
+def stamp(template: str, name: str, font: str = "noto", align: str = "center",
+          size: float | None = None, dx: float = 0, dy: float = 0, out: Path | None = None) -> Path:
+    """Write `name` on page 1 of `template`, bottom-aligned on the dotted line. Returns the saved PDF path."""
+    cfg = load_config()
+    if font not in FONTS:
+        raise ValueError(f"unknown font {font}")
+    if align not in ALIGNS:
+        raise ValueError(f"unknown align {align}")
+    name = " ".join(name.split())
+    if not name:
+        raise ValueError("name is empty")
+    size = float(size or cfg["defaults"]["font_size"])
+    css = _css(font, align, size, cfg["color"])
+    body = f"<div>{html.escape(name)}</div>"
+    box = pymupdf.Rect(cfg["box"]) + (dx, dy, dx, dy)
+
+    # measure on a scratch page (cheap) so we know how far to push the text down to the line
+    scratch = pymupdf.open()
+    spare, _ = scratch.new_page(width=600, height=900).insert_htmlbox(box, body, css=css, archive=_archive, scale_low=0)
+    scratch.close()
+    if spare < 0:
+        raise ValueError(f"name does not fit: {name}")
+
+    doc = pymupdf.open(template)
+    doc[0].insert_htmlbox(box + (0, spare, 0, spare), body, css=css, archive=_archive, scale_low=0)
+    if out is None:
+        out = OUT / f"{safe_name(name)}_{Path(template).stem.split('_')[-1]}.pdf"
+    out.parent.mkdir(exist_ok=True)
+    doc.save(out, garbage=1, deflate=True)
+    doc.close()
+    return out
+
+
+def render_page(pdf: Path, index: int, dpi: int, out: Path, clip=None) -> Path:
+    with pymupdf.open(pdf) as d:
+        d[index].get_pixmap(dpi=dpi, clip=clip).save(out)
+    return out
+
+
+def name_zoom_clip() -> pymupdf.Rect:
+    x0, y0, x1, y1 = load_config()["box"]
+    return pymupdf.Rect(x0 - 50, y0 - 14, x1 + 20, y1 + 10)

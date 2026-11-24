@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="gu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Invite Sender</title>
+<style>
+  :root {
+    --bg: #faf6f0; --panel: #ffffff; --ink: #2b2118; --muted: #7a6a5c; --line: #e8dfd3;
+    --accent: #a3141c; --accent-ink: #fff; --ok: #1f7a3a; --ok-bg: #e5f4e9; --warn: #8a5a00; --warn-bg: #fff3d6;
+    --err: #a3141c; --err-bg: #fde8e8; --chip: #f3ece3;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 17px; margin: 0; color: var(--accent); }
+  header .sp { flex: 1; }
+  main { display: grid; grid-template-columns: 400px 1fr; gap: 0; min-height: calc(100vh - 55px); }
+  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 18px 120px; overflow: auto; max-height: calc(100vh - 55px); }
+  section.preview { padding: 18px; overflow: auto; max-height: calc(100vh - 55px); }
+  h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; }
+  h2:first-child { margin-top: 0; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input[type=text], input[type=tel], select, textarea { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; color: var(--ink); }
+  textarea { resize: vertical; min-height: 70px; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid #e9b8bb; border-color: var(--accent); }
+  button { font: inherit; border: 1px solid var(--line); background: #fff; color: var(--ink); padding: 7px 12px; border-radius: 8px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.big { width: 100%; padding: 12px; font-size: 15px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { flex: 1; border: 0; border-radius: 0; border-right: 1px solid var(--line); }
+  .seg button:last-child { border-right: 0; }
+  .seg button.on { background: var(--accent); color: #fff; }
+  #variantSeg { display: grid; grid-template-columns: 1fr 1fr; }
+  #variantSeg button { border-bottom: 1px solid var(--line); }
+  #variantSeg button:nth-child(2n) { border-right: 0; }
+  #variantSeg button:nth-last-child(-n+2) { border-bottom: 0; }
+  .tabs { display: flex; gap: 6px; }
+  .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+  .guest { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #fffdfa; }
+  .guest .top { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; }
+  .badge.sent { background: var(--ok-bg); color: var(--ok); }
+  .badge.todo { background: var(--chip); color: var(--muted); }
+  .badge.nophone { background: var(--warn-bg); color: var(--warn); }
+  .nudge { display: grid; grid-template-columns: repeat(3, 38px); gap: 4px; justify-content: start; }
+  .nudge button { padding: 6px 0; }
+  .adjust { display: flex; gap: 18px; align-items: center; }
+  .vals { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .msg { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-size: 13px; display: none; white-space: pre-line; }
+  .msg.show { display: block; }
+  .msg.ok { background: var(--ok-bg); color: var(--ok); }
+  .msg.err { background: var(--err-bg); color: var(--err); }
+  .msg.warn { background: var(--warn-bg); color: var(--warn); }
+  .msg.info { background: var(--chip); color: var(--ink); }
+  .zoom { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 14px; }
+  .zoom img { width: 100%; max-width: 900px; display: block; }
+  .pages { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+  .pages figure { margin: 0; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
+  .pages figure.first img { width: 480px; }
+  .pages img { width: 300px; display: block; }
+  .pages figcaption { font-size: 12px; color: var(--muted); text-align: center; padding-top: 4px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .acc-state { font-size: 12px; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 10; }
+  .modal.show { display: flex; }
+  .modal .box { background: #fff; border-radius: 12px; padding: 20px; width: 340px; text-align: center; }
+  .modal img { width: 260px; height: 260px; }
+  .sticky-send { position: sticky; bottom: -120px; background: var(--panel); padding: 12px 0 0; }
+  .hide { display: none !important; }
+  .check { display: flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink); margin: 8px 0; }
+  .check input { width: auto; }
+  .spinner { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Janvi &amp; Akshit — Invite Sender</h1>
+  <div class="tabs">
+    <button id="tabSheet" class="on">From sheet</button>
+    <button id="tabManual">Manual</button>
+  </div>
+  <span class="sp"></span>
+  <span id="progress" class="muted"></span>
+</header>
+<main>
+<aside>
+  <!-- Sheet mode -->
+  <div id="sheetBox">
+    <h2>Guest</h2>
+    <div class="row">
+      <select id="sheetSel"></select>
+    </div>
+    <label>Jump to guest</label>
+    <select id="jumpSel"></select>
+    <label class="check"><input type="checkbox" id="skipSent" checked> Next skips guests already sent</label>
+    <div class="guest" id="guestCard">
+      <div class="top"><span id="guestPos"></span><span id="guestBadge" class="badge todo"></span></div>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="prevBtn">◀ Prev</button>
+      <button id="nextBtn">Next ▶</button>
+    </div>
+  </div>
+
+  <h2>Name on card</h2>
+  <input type="text" id="name" placeholder="Guest name (Gujarati)">
+  <label>WhatsApp number (10 digits, +91 is added automatically)</label>
+  <select id="phoneSel" class="hide"></select>
+  <input type="tel" id="phone" maxlength="14" placeholder="98XXXXXXXX" style="margin-top:6px">
+  <div id="phoneRaw" class="muted"></div>
+
+  <h2>Invite</h2>
+  <div class="seg" id="variantSeg"></div>
+  <label class="check"><input type="checkbox" id="sangeetOn"> Also send Sangeet invite</label>
+  <div class="seg hide" id="sangeetSeg"></div>
+
+  <h2>Name style</h2>
+  <label>Font</label>
+  <select id="font">
+    <option value="noto">Noto Sans Gujarati</option>
+    <option value="hind">Hind Vadodara</option>
+  </select>
+  <label>Alignment</label>
+  <div class="seg" id="alignSeg">
+    <button data-v="left">Left</button><button data-v="center">Center</button><button data-v="right">Right</button>
+  </div>
+  <label>Size and position</label>
+  <div class="adjust">
+    <div>
+      <div class="row" style="gap:4px">
+        <button id="sizeDown" title="Smaller">A−</button>
+        <button id="sizeUp" title="Bigger">A+</button>
+      </div>
+      <div class="vals" id="sizeVal"></div>
+    </div>
+    <div>
+      <div class="nudge">
+        <span></span><button id="up" title="Up">↑</button><span></span>
+        <button id="left" title="Left">←</button><button id="reset" title="Reset to saved default">⟲</button><button id="right" title="Right">→</button>
+        <span></span><button id="down" title="Down">↓</button><span></span>
+      </div>
+      <div class="vals" id="posVal"></div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:8px"><button id="saveDefault">Save as default</button></div>
+
+  <h2>Send from</h2>
+  <div class="row">
+    <select id="account"></select>
+    <button id="addAcc" style="flex:0 0 auto">+ Link number</button>
+  </div>
+  <button id="logoutAcc" class="hide" style="margin-top:6px">Log out this number</button>
+  <div id="accState" class="acc-state muted"></div>
+
+  <h2>Message</h2>
+  <textarea id="caption"></textarea>
+  <div class="muted">{name} is replaced by the guest name.</div>
+
+  <div class="sticky-send">
+    <button class="primary big" id="sendBtn">Send on WhatsApp</button>
+    <div id="msg" class="msg"></div>
+  </div>
+</aside>
+
+<section class="preview">
+  <div class="row" style="justify-content:space-between;margin-bottom:10px">
+    <strong style="flex:0 0 auto">Preview <span id="previewState" class="spinner"></span></strong>
+    <a id="openPdf" href="#" target="_blank" style="flex:0 0 auto">Open full PDF ↗</a>
+  </div>
+  <div class="zoom"><img id="zoomImg" alt="Name close-up"></div>
+  <div class="pages" id="pages"></div>
+</section>
+</main>
+
+<div class="modal" id="qrModal">
+  <div class="box">
+    <h3 style="margin-top:0">Link WhatsApp</h3>
+    <p class="muted">On the phone: WhatsApp → Settings → Linked devices → Link a device, then scan.</p>
+    <img id="qrImg" alt="">
+    <p id="qrState" class="muted"></p>
+    <button id="qrClose">Close</button>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const S = {
+  mode: 'sheet', sheets: {}, sheetName: null, idx: 0,
+  defaults: null, settings: null, variant: '1', sangeet: '1',
+  templates: {}, sangeetOpts: {}, accounts: [], sending: false,
+};
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || j.error || r.statusText);
+  return j;
+}
+
+function show(kind, text) { const m = $('msg'); m.className = `msg show ${kind}`; m.textContent = text; }
+function clearMsg() { $('msg').className = 'msg'; }
+
+function seg(el, opts, current, onPick) {
+  el.innerHTML = '';
+  for (const [v, label] of Object.entries(opts)) {
+    const b = document.createElement('button');
+    b.dataset.v = v; b.textContent = label; b.className = v === current ? 'on' : '';
+    b.onclick = () => { onPick(v); [...el.children].forEach(c => c.classList.toggle('on', c.dataset.v === v)); };
+    el.appendChild(b);
+  }
+}
+
+// ---------- guests ----------
+const guests = () => S.sheets[S.sheetName] || [];
+const cur = () => guests()[S.idx];
+const isSent = (g) => String(g.status).toLowerCase() === 'sent';
+
+function fillSheetSelect() {
+  $('sheetSel').innerHTML = Object.entries(S.sheets)
+    .map(([n, rows]) => `<option value="${n}">${n.trim()} (${rows.filter(isSent).length}/${rows.length} sent)</option>`).join('');
+  $('sheetSel').value = S.sheetName;
+}
+
+function fillJump() {
+  $('jumpSel').innerHTML = guests().map((g, i) =>
+    `<option value="${i}">${i + 1}. ${isSent(g) ? '✓ ' : ''}${g.phones.length ? '' : '⚠ '}${g.name}</option>`).join('');
+  $('jumpSel').value = S.idx;
+}
+
+function updateProgress() {
+  const all = Object.values(S.sheets).flat();
+  $('progress').textContent = `Sent ${all.filter(isSent).length} of ${all.length} guests`;
+}
+
+function renderGuest() {
+  const g = cur();
+  if (!g) return;
+  $('guestPos').textContent = `${S.idx + 1} of ${guests().length} · Excel row ${g.row}`;
+  const b = $('guestBadge');
+  if (isSent(g)) { b.className = 'badge sent'; b.textContent = `Sent ${g.sent_at || ''}`; }
+  else if (!g.phones.length) { b.className = 'badge nophone'; b.textContent = 'No valid number'; }
+  else { b.className = 'badge todo'; b.textContent = 'Not sent'; }
+  $('name').value = g.name;
+  $('phoneSel').classList.toggle('hide', g.phones.length < 2);
+  $('phoneSel').innerHTML = g.phones.map(p => `<option>${p}</option>`).join('');
+  $('phone').value = g.phones[0] || '';
+  $('phoneRaw').textContent = g.phone_raw ? `In sheet: ${g.phone_raw}` : 'No number in sheet — type it above';
+  $('jumpSel').value = S.idx;
+  clearMsg();
+  schedulePreview();
+}
+
+function go(step) {
+  const list = guests();
+  let i = S.idx;
+  for (let n = 0; n < list.length; n++) {
+    i += step;
+    if (i < 0 || i >= list.length) return;
+    if (!$('skipSent').checked || !isSent(list[i])) break;
+  }
+  S.idx = i; renderGuest();
+}
+
+async function loadGuests(keepPos) {
+  const r = await api('/api/guests');
+  S.sheets = r.sheets;
+  if (!S.sheetName || !S.sheets[S.sheetName]) S.sheetName = Object.keys(S.sheets)[0];
+  if (!keepPos) { const first = guests().findIndex(g => !isSent(g)); S.idx = first < 0 ? 0 : first; }
+  fillSheetSelect(); fillJump(); updateProgress();
+  if (r.pending) show('warn', `${r.pending} "Sent" marks are waiting to be written. Close the Excel file — they are written with the next send, or when you reload this page.`);
+}
+
+// ---------- preview ----------
+let pvTimer = null, pvSeq = 0;
+function stampBody() {
+  return { name: $('name').value.trim(), variant: S.variant, font: $('font').value,
+           align: S.settings.align, size: S.settings.size, dx: S.settings.dx, dy: S.settings.dy };
+}
+function schedulePreview() { clearTimeout(pvTimer); pvTimer = setTimeout(doPreview, 250); }
+async function doPreview() {
+  const body = stampBody();
+  if (!body.name) { $('previewState').textContent = '— type a name'; return; }
+  const seq = ++pvSeq;
+  $('previewState').textContent = 'updating…';
+  try {
+    const r = await api('/api/preview', body);
+    if (seq !== pvSeq) return;
+    $('zoomImg').src = r.zoom;
+    $('openPdf').href = r.pdf;
+    $('pages').innerHTML = `<figure class="first"><img src="${r.page1}"><figcaption>Page 1</figcaption></figure>` +
+      r.pages.map((p, i) => `<figure><img src="${p}" loading="lazy"><figcaption>Page ${i + 2}</figcaption></figure>`).join('');
+    $('previewState').textContent = '';
+  } catch (e) { if (seq === pvSeq) $('previewState').textContent = '⚠ ' + e.message; }
+}
+
+function renderAdjust() {
+  $('sizeVal').textContent = `Size ${S.settings.size}`;
+  $('posVal').textContent = `→ ${S.settings.dx}  ↓ ${S.settings.dy}`;
+  [...$('alignSeg').children].forEach(c => c.classList.toggle('on', c.dataset.v === S.settings.align));
+}
+function adjust(k, d) { S.settings[k] = Math.round((S.settings[k] + d) * 10) / 10; renderAdjust(); schedulePreview(); }
+
+// ---------- accounts ----------
+async function loadAccounts() {
+  try {
+    S.accounts = await api('/api/wa/accounts');
+  } catch (e) { $('accState').textContent = '⚠ ' + e.message; return; }
+  const sel = $('account'), prev = sel.value;
+  sel.innerHTML = S.accounts.length
+    ? S.accounts.map(a => `<option value="${a.id}">${a.id}${a.me ? ' · +' + a.me : ''} (${a.state})</option>`).join('')
+    : '<option value="">No number linked yet</option>';
+  if (prev && S.accounts.some(a => a.id === prev)) sel.value = prev;
+  const a = S.accounts.find(x => x.id === sel.value);
+  $('logoutAcc').classList.toggle('hide', !a);
+  $('accState').textContent = !a ? 'Click "+ Link number" and scan the QR with your phone.'
+    : a.state !== 'ready' ? `Status: ${a.state}${a.error ? ' — ' + a.error : ''}`
+    : `Connected · sent today: ${a.sentToday}${a.sentToday >= a.dailyWarn ? ' ⚠ take a break to avoid a ban' : ''}` +
+      (a.waitSeconds ? ` · next send allowed in ${a.waitSeconds}s` : '');
+}
+
+let qrPoll = null;
+async function linkAccount() {
+  const id = prompt('Short name for this WhatsApp number (e.g. jay, papa):');
+  if (!id) return;
+  try { await api('/api/wa/accounts', { id }); } catch (e) { return show('err', e.message); }
+  $('qrModal').classList.add('show'); $('qrImg').removeAttribute('src'); $('qrState').textContent = 'Starting WhatsApp… (10–30 s)';
+  const key = id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
+  clearInterval(qrPoll);
+  qrPoll = setInterval(async () => {
+    try {
+      const a = await api(`/api/wa/accounts/${key}`);
+      if (a.qr) { $('qrImg').src = a.qr; $('qrState').textContent = 'Scan this QR'; }
+      if (a.state === 'authenticated') $('qrState').textContent = 'Scanned — loading chats…';
+      if (a.state === 'ready') { $('qrState').textContent = `Linked +${a.me} ✓`; clearInterval(qrPoll); await loadAccounts(); $('account').value = key; loadAccounts(); }
+      if (a.state === 'auth_failure' || a.state === 'error') $('qrState').textContent = '⚠ ' + (a.error || a.state);
+    } catch (e) { $('qrState').textContent = '⚠ ' + e.message; }
+  }, 2000);
+}
+
+// ---------- send ----------
+async function send() {
+  if (S.sending) return;
+  const body = { ...stampBody(), phone: $('phone').value.trim(), caption: $('caption').value,
+                 account: $('account').value, sangeet: $('sangeetOn').checked ? S.sangeet : null };
+  if (!body.name) return show('err', 'Enter a name.');
+  if (!/^\d{10}$/.test(body.phone.replace(/\D/g, '').slice(-10)) ) return show('err', 'Enter a 10-digit mobile number.');
+  if (!body.account) return show('err', 'Link a WhatsApp number first (+ Link number).');
+  const g = S.mode === 'sheet' ? cur() : null;
+  if (g) {
+    body.sheet = S.sheetName; body.row = g.row;
+    if (isSent(g) && !confirm(`${g.name} is already marked Sent. Send again?`)) return;
+  }
+  S.sending = true; $('sendBtn').disabled = true; $('sendBtn').textContent = 'Sending…';
+  show('info', `Sending to +91 ${body.phone}…\n(If you just sent one, it waits 20–40 s first so WhatsApp doesn't flag your number.)`);
+  try {
+    const r = await api('/api/send', body);
+    if (g) {
+      g.status = 'Sent'; g.sent_at = new Date().toLocaleString('en-IN');
+      fillSheetSelect(); fillJump(); updateProgress();
+    }
+    const excel = r.excelSaved === false ? '\n⚠ Excel file is open — close it; the Sent mark will be written automatically.' : r.excelSaved ? '\nMarked Sent in Excel.' : '';
+    if (g) { go(1); }
+    show(r.excelSaved === false ? 'warn' : 'ok', `✓ Sent to ${body.name} (+91 ${body.phone}).${excel}`);
+  } catch (e) {
+    show('err', `Not sent: ${e.message}\nExcel was NOT marked.`);
+  } finally {
+    S.sending = false; $('sendBtn').disabled = false; $('sendBtn').textContent = 'Send on WhatsApp';
+    loadAccounts();
+  }
+}
+
+// ---------- mode ----------
+function setMode(m) {
+  S.mode = m;
+  $('tabSheet').classList.toggle('on', m === 'sheet'); $('tabManual').classList.toggle('on', m === 'manual');
+  $('sheetBox').classList.toggle('hide', m !== 'sheet');
+  clearMsg();
+  if (m === 'sheet') renderGuest();
+  else { $('name').value = ''; $('phone').value = ''; $('phoneSel').classList.add('hide'); $('phoneRaw').textContent = ''; $('name').focus(); schedulePreview(); }
+}
+
+// ---------- boot ----------
+async function boot() {
+  const init = await api('/api/init');
+  S.defaults = init.defaults;
+  S.settings = { align: init.defaults.align, size: init.defaults.font_size, dx: init.defaults.dx, dy: init.defaults.dy };
+  $('font').value = init.defaults.font;
+  $('caption').value = init.caption;
+  S.templates = Object.fromEntries(Object.entries(init.templates).map(([k, v]) => [k, `${k}. ${v}`]));
+  S.sangeetOpts = Object.fromEntries(Object.entries(init.sangeet).map(([k, v]) => [k, `${k}. ${v}`]));
+  seg($('variantSeg'), S.templates, S.variant, v => { S.variant = v; schedulePreview(); });
+  seg($('sangeetSeg'), S.sangeetOpts, S.sangeet, v => { S.sangeet = v; });
+  renderAdjust();
+
+  $('tabSheet').onclick = () => setMode('sheet');
+  $('tabManual').onclick = () => setMode('manual');
+  $('sheetSel').onchange = () => { S.sheetName = $('sheetSel').value; const f = guests().findIndex(g => !isSent(g)); S.idx = f < 0 ? 0 : f; fillJump(); renderGuest(); };
+  $('jumpSel').onchange = () => { S.idx = +$('jumpSel').value; renderGuest(); };
+  $('prevBtn').onclick = () => go(-1);
+  $('nextBtn').onclick = async () => { go(1); };
+  $('phoneSel').onchange = () => { $('phone').value = $('phoneSel').value; };
+  $('name').oninput = schedulePreview;
+  $('font').onchange = schedulePreview;
+  $('sangeetOn').onchange = () => $('sangeetSeg').classList.toggle('hide', !$('sangeetOn').checked);
+  [...$('alignSeg').children].forEach(b => b.onclick = () => { S.settings.align = b.dataset.v; renderAdjust(); schedulePreview(); });
+  $('sizeUp').onclick = () => adjust('size', 0.5);
+  $('sizeDown').onclick = () => adjust('size', -0.5);
+  $('left').onclick = () => adjust('dx', -0.5);
+  $('right').onclick = () => adjust('dx', 0.5);
+  $('up').onclick = () => adjust('dy', -0.5);
+  $('down').onclick = () => adjust('dy', 0.5);
+  $('reset').onclick = () => { S.settings = { align: S.defaults.align, size: S.defaults.font_size, dx: S.defaults.dx, dy: S.defaults.dy }; $('font').value = S.defaults.font; renderAdjust(); schedulePreview(); };
+  $('saveDefault').onclick = async () => {
+    await api('/api/defaults', stampBody());
+    S.defaults = { font: $('font').value, align: S.settings.align, font_size: S.settings.size, dx: S.settings.dx, dy: S.settings.dy };
+    show('ok', 'Saved as default for all guests.');
+  };
+  $('account').onchange = loadAccounts;
+  $('addAcc').onclick = linkAccount;
+  $('logoutAcc').onclick = async () => {
+    const id = $('account').value;
+    if (!id || !confirm(`Log out "${id}"? This removes the link from your phone and deletes the saved login on this computer.`)) return;
+    try { await api(`/api/wa/accounts/${id}/logout`, {}); show('ok', `Logged out "${id}".`); }
+    catch (e) { show('err', e.message); }
+    loadAccounts();
+  };
+  $('qrClose').onclick = () => { clearInterval(qrPoll); $('qrModal').classList.remove('show'); loadAccounts(); };
+  $('sendBtn').onclick = send;
+
+  await loadGuests(false);
+  renderGuest();
+  loadAccounts();
+  setInterval(loadAccounts, 4000);
+}
+boot().catch(e => show('err', e.message));
+</script>
+</body>
+</html>

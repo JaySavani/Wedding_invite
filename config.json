@@ -1,0 +1,28 @@
+{
+  "box": [
+    137,
+    292,
+    271,
+    309.5
+  ],
+  "color": "#C00000",
+  "defaults": {
+    "font": "noto",
+    "align": "center",
+    "font_size": 8,
+    "dx": 0.0,
+    "dy": 0.0
+  },
+  "templates": {
+    "1": "J:/Janvi&Akshit/Savani Family_Sarvo+Sajode.pdf",
+    "2": "J:/Janvi&Akshit/Savani Family_Sarvo+Sarvo.pdf",
+    "3": "J:/Janvi&Akshit/Savani Family_Sajode+Sarvo.pdf",
+    "4": "J:/Janvi&Akshit/Savani Family_Sajode+Sajode.pdf"
+  },
+  "sangeet": {
+    "1": "J:/Janvi&Akshit/Sangeet/Savani Family_Sangeet_Sajode.pdf",
+    "2": "J:/Janvi&Akshit/Sangeet/Savani Family_Sangeet_Sarvo.pdf"
+  },
+  "sheet": "C:/Users/Jay/Downloads/invite sheet.xlsx",
+  "caption": "{name}\nઆપને સહપરિવાર લગ્નપ્રસંગે પધારવા હાર્દિક આમંત્રણ છે. 🙏\n- સવાણી પરિવાર"
+}

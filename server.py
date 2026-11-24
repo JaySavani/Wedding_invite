@@ -1,0 +1,190 @@
+"""Wedding invite app: preview personalized PDFs and send them via the local WhatsApp service."""
+import hashlib
+import json
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+import pdfgen
+import sheet
+
+APP = Path(__file__).parent
+OUT = APP / "out"
+PREVIEW = OUT / "preview"
+PAGES = OUT / "pages"
+SENT = OUT / "sent"
+for d in (PREVIEW, PAGES, SENT):
+    d.mkdir(parents=True, exist_ok=True)
+WA = "http://127.0.0.1:3001"
+WEDDING_FILENAME = "Savani Family - Wedding Invitation.pdf"
+SANGEET_FILENAME = "Savani Family - Sangeet Invitation.pdf"
+
+app = FastAPI()
+app.mount("/out", StaticFiles(directory=OUT), name="out")
+
+
+class Stamp(BaseModel):
+    name: str
+    variant: str = "1"
+    font: str = "noto"
+    align: str = "center"
+    size: float = 11.5
+    dx: float = 0
+    dy: float = 0
+
+
+class SendReq(Stamp):
+    phone: str
+    caption: str = ""
+    account: str
+    sangeet: str | None = None   # "1"/"2" to also send that Sangeet PDF, None = wedding only
+    sheet: str | None = None     # set when sending from the Excel sheet
+    row: int | None = None
+
+
+def _template(variant: str) -> str:
+    t = pdfgen.load_config()["templates"].get(variant)
+    if not t:
+        raise HTTPException(400, f"unknown invite variant {variant}")
+    return t
+
+
+def _stamp(s: Stamp, out: Path) -> Path:
+    try:
+        return pdfgen.stamp(_template(s.variant), s.name, s.font, s.align, s.size, s.dx, s.dy, out)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+def _wa(method: str, path: str, body: dict | None = None, timeout: float = 30):
+    req = urllib.request.Request(WA + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error", str(e))
+        except Exception:
+            msg = str(e)
+        raise HTTPException(e.code, msg)
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise HTTPException(503, f"WhatsApp service not running ({e}). Start it with start.bat")
+
+
+@app.get("/")
+def index():
+    return FileResponse(APP / "ui" / "index.html")
+
+
+@app.get("/api/init")
+def init():
+    cfg = pdfgen.load_config()
+    return {
+        "defaults": cfg["defaults"],
+        "caption": cfg["caption"],
+        "templates": {k: Path(v).stem.split("_")[-1] for k, v in cfg["templates"].items()},
+        "sangeet": {k: Path(v).stem.split("_")[-1] for k, v in cfg["sangeet"].items()},
+        "sheetPath": cfg["sheet"],
+    }
+
+
+@app.get("/api/guests")
+def guests():
+    path = pdfgen.load_config()["sheet"]
+    still_pending = sheet.flush_pending(path)
+    data = sheet.read_guests(path)
+    pend = sheet.pending_rows()
+    for name, rows in data.items():
+        for g in rows:
+            if (name, g["row"]) in pend:
+                g["status"] = "Sent"
+    return {"sheets": data, "pending": still_pending}
+
+
+@app.post("/api/preview")
+def preview(s: Stamp):
+    key = hashlib.md5(s.model_dump_json().encode()).hexdigest()[:12]
+    pdf = _stamp(s, PREVIEW / f"{key}.pdf")
+    page1 = pdfgen.render_page(pdf, 0, 130, PREVIEW / f"{key}_p1.png")
+    zoom = pdfgen.render_page(pdf, 0, 300, PREVIEW / f"{key}_zoom.png", clip=pdfgen.name_zoom_clip())
+    # pages 2..n are identical to the template, render once per variant and reuse
+    with pdfgen.pymupdf.open(pdf) as d:
+        count = d.page_count
+    pages = []
+    for i in range(1, count):
+        p = PAGES / f"v{s.variant}_{i}.png"
+        if not p.exists():
+            pdfgen.render_page(Path(_template(s.variant)), i, 100, p)
+        pages.append(f"/out/pages/{p.name}")
+    return {"pdf": f"/out/preview/{pdf.name}", "page1": f"/out/preview/{page1.name}",
+            "zoom": f"/out/preview/{zoom.name}", "pages": pages}
+
+
+@app.post("/api/defaults")
+def set_defaults(s: Stamp):
+    pdfgen.save_defaults(font=s.font, align=s.align, font_size=s.size, dx=s.dx, dy=s.dy)
+    return {"ok": True}
+
+
+@app.post("/api/send")
+def send(r: SendReq):
+    phone = sheet.normalize_phone(r.phone)
+    if not phone:
+        raise HTTPException(400, "Enter a valid 10-digit mobile number")
+    cfg = pdfgen.load_config()
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    pdf = _stamp(r, SENT / f"{pdfgen.safe_name(r.name)}_{phone}_{stamp}.pdf")
+    files = [{"path": str(pdf.resolve()), "name": WEDDING_FILENAME}]
+    if r.sangeet:
+        sg = cfg["sangeet"].get(r.sangeet)
+        if not sg:
+            raise HTTPException(400, f"unknown sangeet option {r.sangeet}")
+        files.append({"path": str(Path(sg).resolve()), "name": SANGEET_FILENAME})
+    caption = r.caption.replace("{name}", r.name)
+
+    result = _wa("POST", "/send", {"account": r.account, "phone": phone, "files": files, "caption": caption},
+                 timeout=600)
+
+    invite = cfg["templates"][r.variant].rsplit("_", 1)[-1].removesuffix(".pdf")
+    if r.sangeet:
+        invite += " + Sangeet " + cfg["sangeet"][r.sangeet].rsplit("_", 1)[-1].removesuffix(".pdf")
+    mark = {"sheet": r.sheet or "(manual)", "row": r.row or "", "name": r.name,
+            "sent_at": datetime.now().strftime("%d-%m-%Y %H:%M"), "invite": invite,
+            "sent_to": phone, "sender": result.get("me") or r.account}
+    sheet.log_sent(mark)
+    excel_saved = None
+    if r.sheet and r.row:
+        excel_saved = sheet.mark_sent(cfg["sheet"], mark)
+    return {"ok": True, "excelSaved": excel_saved, "account": result}
+
+
+@app.get("/api/wa/accounts")
+def wa_accounts():
+    return _wa("GET", "/accounts")
+
+
+class NewAccount(BaseModel):
+    id: str
+
+
+@app.post("/api/wa/accounts")
+def wa_add(a: NewAccount):
+    return _wa("POST", "/accounts", {"id": a.id})
+
+
+@app.get("/api/wa/accounts/{acc}")
+def wa_account(acc: str):
+    return _wa("GET", f"/accounts/{acc}")
+
+
+@app.post("/api/wa/accounts/{acc}/logout")
+def wa_logout(acc: str):
+    return _wa("POST", f"/accounts/{acc}/logout", {})
