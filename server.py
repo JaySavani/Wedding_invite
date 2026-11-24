@@ -92,21 +92,23 @@ def init():
         "caption": cfg["caption"],
         "templates": {k: Path(v).stem.split("_")[-1] for k, v in cfg["templates"].items()},
         "sangeet": {k: Path(v).stem.split("_")[-1] for k, v in cfg["sangeet"].items()},
-        "sheetPath": cfg["sheet"],
+        "source": sheet.source_label(),
     }
 
 
 @app.get("/api/guests")
 def guests():
-    path = pdfgen.load_config()["sheet"]
-    still_pending = sheet.flush_pending(path)
-    data = sheet.read_guests(path)
+    still_pending = sheet.flush_pending()
+    try:
+        data = sheet.read_guests()
+    except (OSError, RuntimeError) as e:
+        raise HTTPException(502, f"Could not read the guest list ({sheet.source_label()}): {e}")
     pend = sheet.pending_rows()
     for name, rows in data.items():
         for g in rows:
             if (name, g["row"]) in pend:
                 g["status"] = "Sent"
-    return {"sheets": data, "pending": still_pending}
+    return {"sheets": data, "pending": still_pending, "source": sheet.source_label()}
 
 
 @app.post("/api/preview")
@@ -160,10 +162,14 @@ def send(r: SendReq):
             "sent_at": datetime.now().strftime("%d-%m-%Y %H:%M"), "invite": invite,
             "sent_to": phone, "sender": result.get("me") or r.account}
     sheet.log_sent(mark)
-    excel_saved = None
+    saved, mark_error = None, None
     if r.sheet and r.row:
-        excel_saved = sheet.mark_sent(cfg["sheet"], mark)
-    return {"ok": True, "excelSaved": excel_saved, "account": result}
+        try:
+            saved = sheet.mark_sent(mark)
+        except sheet.MarkFailed as e:
+            saved, mark_error = False, str(e)
+    return {"ok": True, "sheetSaved": saved, "markError": mark_error, "source": sheet.source_label(),
+            "account": result}
 
 
 @app.get("/api/wa/accounts")

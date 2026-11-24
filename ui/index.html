@@ -91,9 +91,10 @@
 <aside>
   <!-- Sheet mode -->
   <div id="sheetBox">
-    <h2>Guest</h2>
+    <h2>Guest <span id="sourceLabel" style="text-transform:none;letter-spacing:0"></span></h2>
     <div class="row">
       <select id="sheetSel"></select>
+      <button id="refreshBtn" style="flex:0 0 auto" title="Load new names and statuses from the sheet">⟳ Refresh</button>
     </div>
     <label>Jump to guest</label>
     <select id="jumpSel"></select>
@@ -268,11 +269,17 @@ function go(step) {
 
 async function loadGuests(keepPos) {
   const r = await api('/api/guests');
+  const before = cur();
   S.sheets = r.sheets;
+  $('sourceLabel').textContent = `· ${r.source}`;
   if (!S.sheetName || !S.sheets[S.sheetName]) S.sheetName = Object.keys(S.sheets)[0];
-  if (!keepPos) { const first = guests().findIndex(g => !isSent(g)); S.idx = first < 0 ? 0 : first; }
+  if (keepPos && before) {
+    // rows may have moved after edits in the sheet: find the same guest again
+    const i = guests().findIndex(g => g.name === before.name);
+    S.idx = i >= 0 ? i : Math.min(S.idx, guests().length - 1);
+  } else { const first = guests().findIndex(g => !isSent(g)); S.idx = first < 0 ? 0 : first; }
   fillSheetSelect(); fillJump(); updateProgress();
-  if (r.pending) show('warn', `${r.pending} "Sent" marks are waiting to be written. Close the Excel file — they are written with the next send, or when you reload this page.`);
+  if (r.pending) show('warn', `${r.pending} "Sent" marks are not saved in the sheet yet (sheet open in Excel, or no internet). They are retried on the next send or Refresh.`);
 }
 
 // ---------- preview ----------
@@ -363,11 +370,13 @@ async function send() {
       g.status = 'Sent'; g.sent_at = new Date().toLocaleString('en-IN');
       fillSheetSelect(); fillJump(); updateProgress();
     }
-    const excel = r.excelSaved === false ? '\n⚠ Excel file is open — close it; the Sent mark will be written automatically.' : r.excelSaved ? '\nMarked Sent in Excel.' : '';
+    const note = r.markError ? `\n⚠ Could not mark it in the sheet (${r.markError}). Mark it by hand.`
+      : r.sheetSaved === false ? `\n⚠ ${r.source} not reachable right now — the Sent mark will be written automatically later.`
+      : r.sheetSaved ? `\nMarked Sent in ${r.source}.` : '';
     if (g) { go(1); }
-    show(r.excelSaved === false ? 'warn' : 'ok', `✓ Sent to ${body.name} (+91 ${body.phone}).${excel}`);
+    show(r.sheetSaved ? 'ok' : r.sheetSaved === false ? 'warn' : 'ok', `✓ Sent to ${body.name} (+91 ${body.phone}).${note}`);
   } catch (e) {
-    show('err', `Not sent: ${e.message}\nExcel was NOT marked.`);
+    show('err', `Not sent: ${e.message}\nThe sheet was NOT marked.`);
   } finally {
     S.sending = false; $('sendBtn').disabled = false; $('sendBtn').textContent = 'Send on WhatsApp';
     loadAccounts();
@@ -401,6 +410,12 @@ async function boot() {
   $('tabManual').onclick = () => setMode('manual');
   $('sheetSel').onchange = () => { S.sheetName = $('sheetSel').value; const f = guests().findIndex(g => !isSent(g)); S.idx = f < 0 ? 0 : f; fillJump(); renderGuest(); };
   $('jumpSel').onchange = () => { S.idx = +$('jumpSel').value; renderGuest(); };
+  $('refreshBtn').onclick = async () => {
+    $('refreshBtn').disabled = true;
+    try { await loadGuests(true); renderGuest(); show('ok', 'Guest list refreshed.'); }
+    catch (e) { show('err', e.message); }
+    finally { $('refreshBtn').disabled = false; }
+  };
   $('prevBtn').onclick = () => go(-1);
   $('nextBtn').onclick = async () => { go(1); };
   $('phoneSel').onchange = () => { $('phone').value = $('phoneSel').value; };

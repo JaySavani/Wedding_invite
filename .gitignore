@@ -12,3 +12,6 @@ pending_marks.csv
 __pycache__/
 *.pyc
 .venv/
+
+# Secrets (Google Sheet link + key, filled-in Apps Script)
+private/
