@@ -35,6 +35,8 @@ class Stamp(BaseModel):
     font: str = "noto"
     align: str = "center"
     size: float = 11.5
+    bold: bool = False
+    compressed: bool = False     # use the smaller compressed wedding PDF (compressed/ folder)
     dx: float = 0
     dy: float = 0
 
@@ -43,21 +45,26 @@ class SendReq(Stamp):
     phone: str
     caption: str = ""
     account: str
-    sangeet: str | None = None   # "1"/"2" to also send that Sangeet PDF, None = wedding only
+    sangeet: str | None = None   # "1"/"2" to also send that Sangeet PDF, None = no Sangeet
+    send_msg: bool = True        # Manual mode can turn the message / wedding PDF off; sheet mode always sends both
+    send_wedding: bool = True
     sheet: str | None = None     # set when sending from the Excel sheet
     row: int | None = None
 
 
-def _template(variant: str) -> str:
-    t = pdfgen.load_config()["templates"].get(variant)
+def _template(variant: str, compressed: bool = False) -> str:
+    cfg = pdfgen.load_config()
+    t = cfg["templates_compressed" if compressed else "templates"].get(variant)
     if not t:
         raise HTTPException(400, f"unknown invite variant {variant}")
+    if not Path(t).exists():
+        raise HTTPException(400, f"PDF not found: {t}")
     return t
 
 
 def _stamp(s: Stamp, out: Path) -> Path:
     try:
-        return pdfgen.stamp(_template(s.variant), s.name, s.font, s.align, s.size, s.dx, s.dy, out)
+        return pdfgen.stamp(_template(s.variant, s.compressed), s.name, s.font, s.align, s.size, s.dx, s.dy, out, bold=s.bold)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -122,9 +129,9 @@ def preview(s: Stamp):
         count = d.page_count
     pages = []
     for i in range(1, count):
-        p = PAGES / f"v{s.variant}_{i}.png"
+        p = PAGES / f"v{s.variant}{'c' if s.compressed else ''}_{i}.png"
         if not p.exists():
-            pdfgen.render_page(Path(_template(s.variant)), i, 100, p)
+            pdfgen.render_page(Path(_template(s.variant, s.compressed)), i, 100, p)
         pages.append(f"/out/pages/{p.name}")
     return {"pdf": f"/out/preview/{pdf.name}", "page1": f"/out/preview/{page1.name}",
             "zoom": f"/out/preview/{zoom.name}", "pages": pages}
@@ -132,7 +139,8 @@ def preview(s: Stamp):
 
 @app.post("/api/defaults")
 def set_defaults(s: Stamp):
-    pdfgen.save_defaults(font=s.font, align=s.align, font_size=s.size, dx=s.dx, dy=s.dy)
+    pdfgen.save_defaults(font=s.font, align=s.align, font_size=s.size, bold=s.bold, compressed=s.compressed,
+                         dx=s.dx, dy=s.dy)
     return {"ok": True}
 
 
@@ -141,23 +149,36 @@ def send(r: SendReq):
     phone = sheet.normalize_phone(r.phone)
     if not phone:
         raise HTTPException(400, "Enter a valid 10-digit mobile number")
+    if r.sheet:   # a sheet row is only marked Sent when message and wedding invite both went out
+        r.send_msg = r.send_wedding = True
+    if not (r.send_msg or r.send_wedding or r.sangeet):
+        raise HTTPException(400, "Choose at least one: Message, Wedding or Sangeet")
+    if r.send_msg and not r.caption.strip():
+        raise HTTPException(400, "The message is empty")
     cfg = pdfgen.load_config()
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    pdf = _stamp(r, SENT / f"{pdfgen.safe_name(r.name)}_{phone}_{stamp}.pdf")
-    files = [{"path": str(pdf.resolve()), "name": WEDDING_FILENAME}]
+    # Order is fixed: message, then wedding PDF, then Sangeet PDF.
+    files, invite_parts = [], []
+    if r.send_wedding:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        pdf = _stamp(r, SENT / f"{pdfgen.safe_name(r.name)}_{phone}_{stamp}.pdf")
+        files.append({"path": str(pdf.resolve()), "name": WEDDING_FILENAME, "label": "Wedding PDF"})
+        invite_parts.append(cfg["templates"][r.variant].rsplit("_", 1)[-1].removesuffix(".pdf")
+                            + (" (compressed)" if r.compressed else ""))
     if r.sangeet:
         sg = cfg["sangeet"].get(r.sangeet)
         if not sg:
             raise HTTPException(400, f"unknown sangeet option {r.sangeet}")
-        files.append({"path": str(Path(sg).resolve()), "name": SANGEET_FILENAME})
-    caption = r.caption.replace("{name}", r.name)
+        # same file for every guest: "reuse" lets the WhatsApp service upload it once and reuse it
+        files.append({"path": str(Path(sg).resolve()), "name": SANGEET_FILENAME, "label": "Sangeet PDF", "reuse": True})
+        invite_parts.append("Sangeet " + sg.rsplit("_", 1)[-1].removesuffix(".pdf"))
+    caption = r.caption.replace("{name}", r.name) if r.send_msg else ""
 
     result = _wa("POST", "/send", {"account": r.account, "phone": phone, "files": files, "caption": caption},
-                 timeout=600)
+                 timeout=1800)
 
-    invite = cfg["templates"][r.variant].rsplit("_", 1)[-1].removesuffix(".pdf")
-    if r.sangeet:
-        invite += " + Sangeet " + cfg["sangeet"][r.sangeet].rsplit("_", 1)[-1].removesuffix(".pdf")
+    invite = " + ".join(invite_parts) or "Message only"
+    if r.send_msg and invite_parts and not r.sheet:   # manual log shows when the message went too
+        invite = "Msg + " + invite
     mark = {"sheet": r.sheet or "(manual)", "row": r.row or "", "name": r.name,
             "sent_at": datetime.now().strftime("%d-%m-%Y %H:%M"), "invite": invite,
             "sent_to": phone, "sender": result.get("me") or r.account}
@@ -194,3 +215,9 @@ def wa_account(acc: str):
 @app.post("/api/wa/accounts/{acc}/logout")
 def wa_logout(acc: str):
     return _wa("POST", f"/accounts/{acc}/logout", {})
+
+
+@app.post("/api/wa/accounts/{acc}/cancel")
+def wa_cancel(acc: str):
+    """Stop the send in progress for this sender; parts not yet delivered are not sent."""
+    return _wa("POST", f"/accounts/{acc}/cancel", {})

@@ -11,7 +11,7 @@ the PDF from a linked WhatsApp number, and marks the guest as "Sent" in the Exce
 | `pdfgen.py` | PyMuPDF | Stamps the name on the dotted line (HarfBuzz shaping, so Gujarati conjuncts render correctly) |
 | `sheet.py` | openpyxl | Reads guests (name + phone), normalizes Indian numbers, writes the Sent status |
 | `server.py` | FastAPI | Serves the UI, preview images and PDFs, and talks to the WhatsApp service |
-| `wa/server.mjs` | Node + Baileys | Linked-device WhatsApp connection per sender (QR link), sends PDFs with a 20–40 s safety gap |
+| `wa/server.mjs` | Node + Baileys | Linked-device WhatsApp connection per sender (QR link), sends PDFs with a 5 s safety gap |
 | `ui/index.html` | Vanilla JS | Guest navigator, invite/font/alignment/size/position controls, live preview, send |
 
 ## Setup (Windows)

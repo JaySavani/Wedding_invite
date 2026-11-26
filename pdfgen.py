@@ -9,9 +9,9 @@ import pymupdf
 APP = Path(__file__).parent
 CONFIG_PATH = APP / "config.json"
 OUT = APP / "out"
-FONTS = {  # key -> (css family, file, weight)
-    "noto": ("NotoGuj", "NotoSansGujarati.ttf", "bold"),
-    "hind": ("HindVad", "HindVadodara-SemiBold.ttf", "normal"),
+FONTS = {  # key -> (normal file, bold file)
+    "noto": ("NotoSansGujarati.ttf", "NotoSansGujarati-Bold.ttf"),
+    "hind": ("HindVadodara-SemiBold.ttf", "HindVadodara-Bold.ttf"),
 }
 ALIGNS = {"left", "center", "right"}
 _archive = pymupdf.Archive(str(APP / "fonts"))
@@ -27,10 +27,10 @@ def save_defaults(**defaults) -> None:
     CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _css(font: str, align: str, size: float, color: str) -> str:
-    rules = "".join(f"@font-face{{font-family:{fam};src:url({file});}}" for fam, file, _ in FONTS.values())
-    fam, _, weight = FONTS[font]
-    return (rules + f"div{{font-family:{fam};font-weight:{weight};color:{color};"
+def _css(font: str, bold: bool, align: str, size: float, color: str) -> str:
+    file = FONTS[font][1 if bold else 0]   # real bold font file, not a synthetic bold
+    return (f"@font-face{{font-family:Guj;src:url({file});}}"
+            f"div{{font-family:Guj;font-weight:normal;color:{color};"
             f"font-size:{size}pt;line-height:1;text-align:{align};white-space:nowrap;}}")
 
 
@@ -39,7 +39,8 @@ def safe_name(s: str) -> str:
 
 
 def stamp(template: str, name: str, font: str = "noto", align: str = "center",
-          size: float | None = None, dx: float = 0, dy: float = 0, out: Path | None = None) -> Path:
+          size: float | None = None, dx: float = 0, dy: float = 0, out: Path | None = None,
+          bold: bool = False) -> Path:
     """Write `name` on page 1 of `template`, bottom-aligned on the dotted line. Returns the saved PDF path."""
     cfg = load_config()
     if font not in FONTS:
@@ -50,7 +51,7 @@ def stamp(template: str, name: str, font: str = "noto", align: str = "center",
     if not name:
         raise ValueError("name is empty")
     size = float(size or cfg["defaults"]["font_size"])
-    css = _css(font, align, size, cfg["color"])
+    css = _css(font, bold, align, size, cfg["color"])
     body = f"<div>{html.escape(name)}</div>"
     box = pymupdf.Rect(cfg["box"]) + (dx, dy, dx, dy)
 

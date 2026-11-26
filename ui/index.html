@@ -116,8 +116,15 @@
   <div id="phoneRaw" class="muted"></div>
 
   <h2>Invite</h2>
+  <div id="partsBox" class="hide">
+    <label class="check"><input type="checkbox" id="msgOn" checked> Send message</label>
+    <label class="check"><input type="checkbox" id="weddingOn" checked> Send Wedding invite</label>
+  </div>
   <div class="seg" id="variantSeg"></div>
+  <label>Wedding PDF file</label>
+  <div class="seg" id="qualitySeg"></div>
   <label class="check"><input type="checkbox" id="sangeetOn"> Also send Sangeet invite</label>
+  <div class="muted">Order: message → Wedding PDF → Sangeet PDF.</div>
   <div class="seg hide" id="sangeetSeg"></div>
 
   <h2>Name style</h2>
@@ -138,6 +145,7 @@
         <button id="sizeUp" title="Bigger">A+</button>
       </div>
       <div class="vals" id="sizeVal"></div>
+      <label class="check" style="margin:6px 0 0"><input type="checkbox" id="bold"> <b>Bold</b></label>
     </div>
     <div>
       <div class="nudge">
@@ -160,10 +168,11 @@
 
   <h2>Message</h2>
   <textarea id="caption"></textarea>
-  <div class="muted">{name} is replaced by the guest name.</div>
+  <div class="muted">Sent first, then the Wedding PDF, then the Sangeet PDF (if ticked). {name} is replaced by the guest name.</div>
 
   <div class="sticky-send">
     <button class="primary big" id="sendBtn">Send on WhatsApp</button>
+    <button class="big hide" id="cancelBtn" style="margin-top:6px">✕ Cancel sending</button>
     <div id="msg" class="msg"></div>
   </div>
 </aside>
@@ -286,7 +295,8 @@ async function loadGuests(keepPos) {
 let pvTimer = null, pvSeq = 0;
 function stampBody() {
   return { name: $('name').value.trim(), variant: S.variant, font: $('font').value,
-           align: S.settings.align, size: S.settings.size, dx: S.settings.dx, dy: S.settings.dy };
+           align: S.settings.align, size: S.settings.size, bold: $('bold').checked, compressed: S.compressed,
+           dx: S.settings.dx, dy: S.settings.dy };
 }
 function schedulePreview() { clearTimeout(pvTimer); pvTimer = setTimeout(doPreview, 250); }
 async function doPreview() {
@@ -353,7 +363,10 @@ async function linkAccount() {
 async function send() {
   if (S.sending) return;
   const body = { ...stampBody(), phone: $('phone').value.trim(), caption: $('caption').value,
-                 account: $('account').value, sangeet: $('sangeetOn').checked ? S.sangeet : null };
+                 account: $('account').value, sangeet: $('sangeetOn').checked ? S.sangeet : null,
+                 send_msg: S.mode === 'sheet' || $('msgOn').checked,
+                 send_wedding: S.mode === 'sheet' || $('weddingOn').checked };
+  if (!body.send_msg && !body.send_wedding && !body.sangeet) return show('err', 'Tick at least one: Message, Wedding or Sangeet.');
   if (!body.name) return show('err', 'Enter a name.');
   if (!/^\d{10}$/.test(body.phone.replace(/\D/g, '').slice(-10)) ) return show('err', 'Enter a 10-digit mobile number.');
   if (!body.account) return show('err', 'Link a WhatsApp number first (+ Link number).');
@@ -363,7 +376,30 @@ async function send() {
     if (isSent(g) && !confirm(`${g.name} is already marked Sent. Send again?`)) return;
   }
   S.sending = true; $('sendBtn').disabled = true; $('sendBtn').textContent = 'Sending…';
-  show('info', `Sending to +91 ${body.phone}…\n(If you just sent one, it waits 20–40 s first so WhatsApp doesn't flag your number.)`);
+  $('cancelBtn').classList.remove('hide'); $('cancelBtn').disabled = false;
+  $('cancelBtn').textContent = '✕ Cancel sending';
+  $('cancelBtn').onclick = async () => {
+    $('cancelBtn').disabled = true; $('cancelBtn').textContent = 'Cancelling…';
+    try { await api(`/api/wa/accounts/${encodeURIComponent(body.account)}/cancel`, {}); }
+    catch (e) { $('cancelBtn').disabled = false; $('cancelBtn').textContent = '✕ Cancel sending'; }
+  };
+  const head = `Sending to +91 ${body.phone}…`;
+  show('info', head);
+  // live progress from the WhatsApp service: which part is going out and for how long
+  const t0 = Date.now();
+  const poll = setInterval(async () => {
+    try {
+      const a = await fetch(`/api/wa/accounts/${encodeURIComponent(body.account)}`).then(r => r.json());
+      const p = a.progress;
+      if (!S.sending || !p) return;
+      const lines = p.done.map(d => `✓ ${d}`);
+      const what = p.state === 'checking number' ? 'Checking the number on WhatsApp'
+        : p.state === 'waiting' ? 'Waiting a few seconds (safety gap)'
+        : `${p.label}: ${p.state}`;
+      lines.push(`⏳ ${what}… (${p.step + 1} of ${p.total})`);
+      show('info', `${head}\n${lines.join('\n')}\n${Math.round((Date.now() - t0) / 1000)} s`);
+    } catch { /* keep the last message */ }
+  }, 1000);
   try {
     const r = await api('/api/send', body);
     if (g) {
@@ -378,6 +414,8 @@ async function send() {
   } catch (e) {
     show('err', `Not sent: ${e.message}\nThe sheet was NOT marked.`);
   } finally {
+    clearInterval(poll);
+    $('cancelBtn').classList.add('hide');
     S.sending = false; $('sendBtn').disabled = false; $('sendBtn').textContent = 'Send on WhatsApp';
     loadAccounts();
   }
@@ -388,6 +426,7 @@ function setMode(m) {
   S.mode = m;
   $('tabSheet').classList.toggle('on', m === 'sheet'); $('tabManual').classList.toggle('on', m === 'manual');
   $('sheetBox').classList.toggle('hide', m !== 'sheet');
+  $('partsBox').classList.toggle('hide', m !== 'manual');
   clearMsg();
   if (m === 'sheet') renderGuest();
   else { $('name').value = ''; $('phone').value = ''; $('phoneSel').classList.add('hide'); $('phoneRaw').textContent = ''; $('name').focus(); schedulePreview(); }
@@ -399,11 +438,15 @@ async function boot() {
   S.defaults = init.defaults;
   S.settings = { align: init.defaults.align, size: init.defaults.font_size, dx: init.defaults.dx, dy: init.defaults.dy };
   $('font').value = init.defaults.font;
+  $('bold').checked = !!init.defaults.bold;
   $('caption').value = init.caption;
   S.templates = Object.fromEntries(Object.entries(init.templates).map(([k, v]) => [k, `${k}. ${v}`]));
   S.sangeetOpts = Object.fromEntries(Object.entries(init.sangeet).map(([k, v]) => [k, `${k}. ${v}`]));
   seg($('variantSeg'), S.templates, S.variant, v => { S.variant = v; schedulePreview(); });
   seg($('sangeetSeg'), S.sangeetOpts, S.sangeet, v => { S.sangeet = v; });
+  S.compressed = !!init.defaults.compressed;
+  seg($('qualitySeg'), { orig: 'Original (~13 MB)', comp: 'Compressed (~5 MB)' }, S.compressed ? 'comp' : 'orig',
+      v => { S.compressed = v === 'comp'; schedulePreview(); });
   renderAdjust();
 
   $('tabSheet').onclick = () => setMode('sheet');
@@ -421,6 +464,7 @@ async function boot() {
   $('phoneSel').onchange = () => { $('phone').value = $('phoneSel').value; };
   $('name').oninput = schedulePreview;
   $('font').onchange = schedulePreview;
+  $('bold').onchange = schedulePreview;
   $('sangeetOn').onchange = () => $('sangeetSeg').classList.toggle('hide', !$('sangeetOn').checked);
   [...$('alignSeg').children].forEach(b => b.onclick = () => { S.settings.align = b.dataset.v; renderAdjust(); schedulePreview(); });
   $('sizeUp').onclick = () => adjust('size', 0.5);
@@ -429,10 +473,10 @@ async function boot() {
   $('right').onclick = () => adjust('dx', 0.5);
   $('up').onclick = () => adjust('dy', -0.5);
   $('down').onclick = () => adjust('dy', 0.5);
-  $('reset').onclick = () => { S.settings = { align: S.defaults.align, size: S.defaults.font_size, dx: S.defaults.dx, dy: S.defaults.dy }; $('font').value = S.defaults.font; renderAdjust(); schedulePreview(); };
+  $('reset').onclick = () => { S.settings = { align: S.defaults.align, size: S.defaults.font_size, dx: S.defaults.dx, dy: S.defaults.dy }; $('font').value = S.defaults.font; $('bold').checked = !!S.defaults.bold; renderAdjust(); schedulePreview(); };
   $('saveDefault').onclick = async () => {
     await api('/api/defaults', stampBody());
-    S.defaults = { font: $('font').value, align: S.settings.align, font_size: S.settings.size, dx: S.settings.dx, dy: S.settings.dy };
+    S.defaults = { font: $('font').value, align: S.settings.align, font_size: S.settings.size, bold: $('bold').checked, compressed: S.compressed, dx: S.settings.dx, dy: S.settings.dy };
     show('ok', 'Saved as default for all guests.');
   };
   $('account').onchange = loadAccounts;

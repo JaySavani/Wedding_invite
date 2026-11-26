@@ -11,7 +11,9 @@
     "align": "center",
     "font_size": 8,
     "dx": 0.0,
-    "dy": 0.0
+    "dy": 0.0,
+    "bold": true,
+    "compressed": false
   },
   "templates": {
     "1": "J:/Janvi&Akshit/Savani Family_Sarvo+Sajode.pdf",
@@ -19,10 +21,16 @@
     "3": "J:/Janvi&Akshit/Savani Family_Sajode+Sarvo.pdf",
     "4": "J:/Janvi&Akshit/Savani Family_Sajode+Sajode.pdf"
   },
+  "templates_compressed": {
+    "1": "J:/Janvi&Akshit/compressed/Savani Family_Sarvo+Sajode.pdf",
+    "2": "J:/Janvi&Akshit/compressed/Savani Family_Sarvo+Sarvo.pdf",
+    "3": "J:/Janvi&Akshit/compressed/Savani Family_Sajode+Sarvo.pdf",
+    "4": "J:/Janvi&Akshit/compressed/Savani Family_Sajode+Sajode.pdf"
+  },
   "sangeet": {
     "1": "J:/Janvi&Akshit/Sangeet/Savani Family_Sangeet_Sajode.pdf",
     "2": "J:/Janvi&Akshit/Sangeet/Savani Family_Sangeet_Sarvo.pdf"
   },
   "sheet": "C:/Users/Jay/Downloads/invite sheet.xlsx",
-  "caption": "{name}\nઆપને સહપરિવાર લગ્નપ્રસંગે પધારવા હાર્દિક આમંત્રણ છે. 🙏\n- સવાણી પરિવાર"
+  "caption": "🙏 સ્નેહી સ્વજન શ્રી, {name} 🙏\n\n॥ શુભ લગ્ન પ્રસંગે ભાવભર્યું આમંત્રણ ॥\n\nઅમારા પરિવારની લાડકવાયી દીકરી\n*ચિ. જાનવી* ના શુભ લગ્ન પ્રસંગે આપને સહર્ષ આમંત્રણ પાઠવીએ છીએ.\n\nઆ શુભ અવસરે આપ પરિવાર સાથે પધારી નવદંપતીને આશીર્વાદ આપશો અને આપની ઉપસ્થિતિથી અમારા આનંદમાં વધારો કરશો, તેવી હાર્દિક લાગણી અને અપેક્ષા.\n\nલગ્નની આમંત્રણ પત્રિકા સાથે મોકલી રહ્યા છીએ, જેને રૂબરૂ મળ્યા તુલ્ય સ્વીકારી પ્રસંગે પધારશો.\n\n*🗓️ તારીખ : ૧૨ ડિસેમ્બર ૨૦૨૬, શનિવાર*\n\n\n              🙏 નિમંત્રક 🙏\n\n*શ્રી ગોપાલભાઈ પરષોત્તમભાઈ સવાણી*\n*શ્રી દિલીપભાઈ ગોપાલભાઈ સવાણી*\n*શ્રી રાજુભાઈ ગોપાલભાઈ સવાણી*\n*શ્રી હિતેષભાઈ ગોપાલભાઈ સવાણી*"
 }
