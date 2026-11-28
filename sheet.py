@@ -20,7 +20,7 @@ STATUS_HEADERS = ["Status", "Sent At", "Invite", "Sent To", "Sender"]  # columns
 STATUS_COL = 3
 PENDING = APP / "pending_marks.csv"   # marks not yet written (Excel open / no internet)
 SENT_LOG = APP / "sent_log.csv"       # permanent record of every successful send
-FIELDS = ["sheet", "row", "name", "sent_at", "invite", "sent_to", "sender"]
+FIELDS = ["sheet", "row", "name", "sent_at", "invite", "sent_to", "sender", "name_cell", "phone_cell"]
 
 
 class MarkFailed(Exception):
@@ -51,7 +51,7 @@ def phone_options(raw) -> list[str]:
         one = normalize_phone(float(raw))
         return [one] if one else []
     found = []
-    for part in re.split(r"[/,;|\n]+", str(raw)):
+    for part in re.split(r"[/,;|\n()]+", str(raw)):   # "( )": a number added later in brackets
         p = normalize_phone(part)
         if p and p not in found:
             found.append(p)
@@ -144,6 +144,10 @@ def _excel_write(path: Path, marks: list[dict]) -> list[str]:
             ws.cell(1, STATUS_COL + i).value = h
         for i, v in enumerate(["Sent", m["sent_at"], m["invite"], m["sent_to"], m["sender"]]):
             ws.cell(int(m["row"]), STATUS_COL + i).value = v
+        if m.get("name_cell"):
+            ws.cell(int(m["row"]), 1).value = m["name_cell"]
+        if m.get("phone_cell") and m["sent_to"] not in re.sub(r"\D", "", str(ws.cell(int(m["row"]), 2).value or "")):
+            ws.cell(int(m["row"]), 2).value = m["phone_cell"]
     wb.save(path)
     return []
 

@@ -1,7 +1,9 @@
 """Wedding invite app: preview personalized PDFs and send them via the local WhatsApp service."""
 import hashlib
 import json
+import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -48,8 +50,26 @@ class SendReq(Stamp):
     sangeet: str | None = None   # "1"/"2" to also send that Sangeet PDF, None = no Sangeet
     send_msg: bool = True        # Manual mode can turn the message / wedding PDF off; sheet mode always sends both
     send_wedding: bool = True
+    skip: list[str] = []         # retry: parts already delivered ("Message", "Wedding PDF", "Sangeet PDF")
     sheet: str | None = None     # set when sending from the Excel sheet
+    sheet_name: str | None = None   # the guest's name as written in the sheet (before any edit in the app)
+    sheet_phone_raw: str = ""       # the guest's number cell as written in the sheet
     row: int | None = None
+
+
+def _sheet_edits(orig_name: str, sent_name: str, phone_raw: str, phone: str) -> dict:
+    """New text for the sheet's Name / Number cells when they were edited in the app before sending.
+    Name: "original (edited)". Number: just the number if the cell had none, else "original (number)"."""
+    norm = lambda s: " ".join(str(s).split())
+    name_cell = f"{norm(orig_name)} ({norm(sent_name)})" if norm(sent_name) != norm(orig_name) else ""
+    raw = str(phone_raw or "").strip()
+    if phone in sheet.phone_options(raw):
+        phone_cell = ""
+    elif not re.search(r"\d", raw):        # empty or "-": no number in the sheet yet
+        phone_cell = phone
+    else:
+        phone_cell = f"{raw} ({phone})"
+    return {"name_cell": name_cell, "phone_cell": phone_cell}
 
 
 def _template(variant: str, compressed: bool = False) -> str:
@@ -78,10 +98,12 @@ def _wa(method: str, path: str, body: dict | None = None, timeout: float = 30):
             return json.loads(r.read())
     except urllib.error.HTTPError as e:
         try:
-            msg = json.loads(e.read()).get("error", str(e))
+            j = json.loads(e.read())
         except Exception:
-            msg = str(e)
-        raise HTTPException(e.code, msg)
+            j = {}
+        # "sent" = parts already delivered before the failure/cancel, so a retry can skip them
+        raise HTTPException(e.code, {"error": j.get("error", str(e)), "sent": j.get("sent", []),
+                                     "cancelled": bool(j.get("cancelled"))})
     except (urllib.error.URLError, TimeoutError) as e:
         raise HTTPException(503, f"WhatsApp service not running ({e}). Start it with start.bat")
 
@@ -173,8 +195,16 @@ def send(r: SendReq):
         invite_parts.append("Sangeet " + sg.rsplit("_", 1)[-1].removesuffix(".pdf"))
     caption = r.caption.replace("{name}", r.name) if r.send_msg else ""
 
-    result = _wa("POST", "/send", {"account": r.account, "phone": phone, "files": files, "caption": caption},
-                 timeout=1800)
+    # Retry: leave out the parts that already reached the guest on the failed attempt (no duplicates).
+    skip = set(r.skip)
+    if "Message" in skip:
+        caption = ""
+    files = [f for f in files if f["label"] not in skip]
+    if caption or files:
+        result = _wa("POST", "/send", {"account": r.account, "phone": phone, "files": files, "caption": caption},
+                     timeout=1800)
+    else:   # everything was already delivered earlier; only the Sent mark / log is left to do
+        result = {"me": r.account}
 
     invite = " + ".join(invite_parts) or "Message only"
     if r.send_msg and invite_parts and not r.sheet:   # manual log shows when the message went too
@@ -185,8 +215,12 @@ def send(r: SendReq):
     sheet.log_sent(mark)
     saved, mark_error = None, None
     if r.sheet and r.row:
+        # The sheet finds the row by row number + the name as it is written in the sheet. If the name was
+        # edited in the app before sending, match on the original sheet name so the row is still marked.
+        orig = (r.sheet_name or r.name).strip()
+        sheet_mark = {**mark, "name": orig, **_sheet_edits(orig, r.name, r.sheet_phone_raw, phone)}
         try:
-            saved = sheet.mark_sent(mark)
+            saved = sheet.mark_sent(sheet_mark)
         except sheet.MarkFailed as e:
             saved, mark_error = False, str(e)
     return {"ok": True, "sheetSaved": saved, "markError": mark_error, "source": sheet.source_label(),
@@ -215,6 +249,12 @@ def wa_account(acc: str):
 @app.post("/api/wa/accounts/{acc}/logout")
 def wa_logout(acc: str):
     return _wa("POST", f"/accounts/{acc}/logout", {})
+
+
+@app.get("/api/wa/accounts/{acc}/lookup")
+def wa_lookup(acc: str, phone: str):
+    """Name saved in the phone for this number, the guest's own WhatsApp name, About and photo."""
+    return _wa("GET", f"/accounts/{urllib.parse.quote(acc)}/lookup?phone={urllib.parse.quote(phone)}", timeout=25)
 
 
 @app.post("/api/wa/accounts/{acc}/cancel")

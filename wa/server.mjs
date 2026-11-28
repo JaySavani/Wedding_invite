@@ -46,6 +46,49 @@ function fileMediaCache() {
   };
 }
 
+/**
+ * Contact names for the number lookup, kept per account in auth/<id>/contacts.json (never committed):
+ * "name" = the name saved in the phone's address book (synced from the phone),
+ * "notify" = the name the person set on their own WhatsApp (known once they have messaged you).
+ * Keyed by the number ("91XXXXXXXXXX") or, for contacts WhatsApp only gives by LID, by the LID.
+ */
+const contactsFile = (id) => path.join(AUTH_DIR, id, 'contacts.json');
+const userOf = (jid) => String(jid || '').split(/[:@]/)[0];
+function loadContacts(id) {
+  try { return JSON.parse(fs.readFileSync(contactsFile(id), 'utf8')); } catch { return { synced: false, list: {} }; }
+}
+function saveContactsSoon(id) {
+  const a = accounts[id];
+  clearTimeout(a.contactsTimer);
+  a.contactsTimer = setTimeout(() => {
+    try { fs.writeFileSync(contactsFile(id), JSON.stringify(a.contacts)); } catch { /* logged out meanwhile */ }
+  }, 2000);
+}
+function onContacts(id, list) {
+  const a = accounts[id];
+  for (const c of list) {
+    const keys = [userOf(c.id), userOf(c.phoneNumber), userOf(c.lid)].filter(Boolean);
+    const info = {};
+    if (c.name) info.name = c.name;
+    if (c.notify) info.notify = c.notify;
+    if (c.verifiedName) info.verifiedName = c.verifiedName;
+    if (!Object.keys(info).length) continue;
+    for (const k of new Set(keys)) a.contacts.list[k] = { ...a.contacts.list[k], ...info };
+  }
+  saveContactsSoon(id);
+}
+/** Once per linked number: download the phone's contact list again (WhatsApp only sends it when first linked). */
+async function syncContacts(id, sock, keys) {
+  const a = accounts[id];
+  if (a.contacts.synced) return;
+  try {
+    await keys.set({ 'app-state-sync-version': { critical_unblock_low: null } });   // start from a full snapshot
+    await sock.resyncAppState(['critical_unblock_low'], false);
+    a.contacts.synced = true;
+    saveContactsSoon(id);
+  } catch (e) { logger.error({ err: e.message }, 'contact sync failed'); }
+}
+
 async function connect(id) {
   const a = accounts[id];
   waVersion ??= (await fetchLatestBaileysVersion()).version;
@@ -58,11 +101,14 @@ async function connect(id) {
   });
   a.sock = sock;
   sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('contacts.upsert', (list) => onContacts(id, list));
+  sock.ev.on('contacts.update', (list) => onContacts(id, list));
   sock.ev.on('connection.update', async (u) => {
     if (u.qr) { a.state = 'qr'; a.qr = await QRCode.toDataURL(u.qr); }
     if (u.connection === 'open') {
       a.state = 'ready'; a.qr = null; a.error = null;
       a.me = sock.user?.id?.split(/[:@]/)[0] || null;
+      setTimeout(() => { if (a.sock === sock) syncContacts(id, sock, state.keys); }, 5000);
     }
     if (u.connection === 'close') {
       const code = u.lastDisconnect?.error?.output?.statusCode;
@@ -81,7 +127,7 @@ async function connect(id) {
 function startAccount(id) {
   if (accounts[id] && accounts[id].state !== 'logged_out') return accounts[id];
   accounts[id] = { state: 'starting', qr: null, me: null, error: null, nextAllowed: 0, day: today(), count: 0, sent: new Map(),
-                   mediaCache: fileMediaCache(), progress: null };
+                   mediaCache: fileMediaCache(), progress: null, contacts: loadContacts(id) };
   connect(id).catch((e) => { accounts[id].state = 'error'; accounts[id].error = e.message; });
   return accounts[id];
 }
@@ -204,6 +250,36 @@ async function doSend({ account, phone, files, caption }, res) {
     a.cancelSend = null;
   }
 }
+
+/** Who is this number on WhatsApp? Saved contact name, their own WhatsApp name, About text and photo. */
+app.get('/accounts/:id/lookup', async (req, res) => {
+  const a = accounts[req.params.id];
+  if (!a || a.state !== 'ready') return res.status(409).json({ error: 'Sender not connected' });
+  const phone = String(req.query.phone || '').replace(/\D/g, '').slice(-10);
+  if (!/^[6-9]\d{9}$/.test(phone)) return res.status(400).json({ error: 'Enter a 10-digit mobile number' });
+  const timeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+  try {
+    const [hit] = await timeout(a.sock.onWhatsApp('91' + phone), 10000);
+    if (!hit?.exists) return res.json({ phone, exists: false });
+    const jid = hit.jid;
+    let c = a.contacts.list['91' + phone] || {};
+    if (!c.name) {   // newer contacts may only be known by their LID
+      const lid = await timeout(a.sock.signalRepository.lidMapping.getLIDForPN(jid), 5000).catch(() => null);
+      c = { ...(lid && a.contacts.list[userOf(lid)]), ...c };
+    }
+    const [photo, status] = await Promise.allSettled([
+      timeout(a.sock.profilePictureUrl(jid, 'image').catch(() => a.sock.profilePictureUrl(jid, 'preview')), 8000),   // full size
+      timeout(a.sock.fetchStatus(jid), 6000),
+    ]);
+    const about = status.value?.[0]?.status;
+    const real = (t) => (t && /\p{L}/u.test(t) ? t.trim() : null);   // a "name" that is only the number is no name
+    res.json({ phone, exists: true, savedName: real(c.name), waName: real(c.notify || c.verifiedName),
+               about: String((typeof about === 'string' ? about : about?.status) || '').trim() || null,
+               photo: photo.value || null, contactsSynced: !!a.contacts.synced });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
 
 app.post('/accounts/:id/cancel', (req, res) => {
   const a = accounts[req.params.id];

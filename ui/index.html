@@ -15,7 +15,22 @@
   header { padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
   header h1 { font-size: 17px; margin: 0; color: var(--accent); }
   header .sp { flex: 1; }
-  main { display: grid; grid-template-columns: 400px 1fr; gap: 0; min-height: calc(100vh - 55px); }
+  main { display: grid; grid-template-columns: 400px 1fr 330px; gap: 0; min-height: calc(100vh - 55px); }
+  .queue { background: var(--panel); border-left: 1px solid var(--line); padding: 16px 14px; overflow: auto; max-height: calc(100vh - 55px); }
+  .queue .qhead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .job { border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; background: #fffdfa; font-size: 13px; }
+  .job .jn { font-weight: 600; }
+  .job .jm { color: var(--muted); font-size: 12px; }
+  .job .js { margin-top: 4px; font-size: 12px; white-space: pre-line; }
+  .job .jb { display: flex; gap: 6px; margin-top: 6px; }
+  .job .jb button { padding: 4px 10px; font-size: 12px; }
+  .job.sending { border-color: var(--accent); background: #fff; }
+  .job.done { background: var(--ok-bg); border-color: #bfe3c9; }
+  .job.done .js { color: var(--ok); }
+  .job.failed, .job.cancelled { background: var(--err-bg); border-color: #f3c2c4; }
+  .job.failed .js, .job.cancelled .js { color: var(--err); }
+  .badge.queued { background: #e8eefc; color: #2a4a9a; }
+  .badge.failed { background: var(--err-bg); color: var(--err); }
   aside { background: var(--panel); border-right: 1px solid var(--line); padding: 16px 18px 120px; overflow: auto; max-height: calc(100vh - 55px); }
   section.preview { padding: 18px; overflow: auto; max-height: calc(100vh - 55px); }
   h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 18px 0 8px; }
@@ -39,6 +54,7 @@
   #variantSeg button { border-bottom: 1px solid var(--line); }
   #variantSeg button:nth-child(2n) { border-right: 0; }
   #variantSeg button:nth-last-child(-n+2) { border-bottom: 0; }
+  #variantSeg button:last-child:nth-child(odd) { grid-column: 1 / -1; border-right: 0; }
   .tabs { display: flex; gap: 6px; }
   .tabs button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
   .guest { border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: #fffdfa; }
@@ -65,6 +81,12 @@
   .pages img { width: 300px; display: block; }
   .pages figcaption { font-size: 12px; color: var(--muted); text-align: center; padding-top: 4px; }
   .muted { color: var(--muted); font-size: 12px; }
+  .wa-who { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding: 8px; border-radius: 6px;
+            background: var(--ok-bg); font-size: 13px; min-height: 20px; }
+  .wa-who.none { background: var(--warn-bg); color: var(--warn); }
+  .wa-who.wait { background: transparent; color: var(--muted); padding-left: 0; }
+  .wa-who img { width: 100%; aspect-ratio: 1; border-radius: 6px; object-fit: cover; cursor: zoom-in; }
+  .wa-who .ab { color: var(--muted); font-size: 12px; }
   .acc-state { font-size: 12px; }
   .modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 10; }
   .modal.show { display: flex; }
@@ -114,6 +136,7 @@
   <select id="phoneSel" class="hide"></select>
   <input type="tel" id="phone" maxlength="14" placeholder="98XXXXXXXX" style="margin-top:6px">
   <div id="phoneRaw" class="muted"></div>
+  <div id="waWho" class="wa-who hide"></div>
 
   <h2>Invite</h2>
   <div id="partsBox" class="hide">
@@ -171,8 +194,7 @@
   <div class="muted">Sent first, then the Wedding PDF, then the Sangeet PDF (if ticked). {name} is replaced by the guest name.</div>
 
   <div class="sticky-send">
-    <button class="primary big" id="sendBtn">Send on WhatsApp</button>
-    <button class="big hide" id="cancelBtn" style="margin-top:6px">✕ Cancel sending</button>
+    <button class="primary big" id="sendBtn">Send to queue</button>
     <div id="msg" class="msg"></div>
   </div>
 </aside>
@@ -184,6 +206,15 @@
   </div>
   <div class="zoom"><img id="zoomImg" alt="Name close-up"></div>
   <div class="pages" id="pages"></div>
+</section>
+
+<section class="queue">
+  <div class="qhead">
+    <strong>Send queue <span id="qCount" class="muted"></span></strong>
+    <button id="qClear" title="Remove finished items from the list" style="padding:4px 10px;font-size:12px">Clear done</button>
+  </div>
+  <div class="muted" style="margin-bottom:8px">Sends one at a time, 5 s apart. You can keep checking the next guest meanwhile.</div>
+  <div id="qList"></div>
 </section>
 </main>
 
@@ -208,7 +239,13 @@ const S = {
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.detail || j.error || r.statusText);
+  if (!r.ok) {
+    const d = j.detail;
+    const err = new Error((d && typeof d === 'object' ? d.error : d) || j.error || r.statusText);
+    err.sent = (d && d.sent) || [];          // parts already delivered before a failure
+    err.cancelled = !!(d && d.cancelled);
+    throw err;
+  }
   return j;
 }
 
@@ -229,6 +266,9 @@ function seg(el, opts, current, onPick) {
 const guests = () => S.sheets[S.sheetName] || [];
 const cur = () => guests()[S.idx];
 const isSent = (g) => String(g.status).toLowerCase() === 'sent';
+// the queue job for this sheet guest that is still waiting/sending/failed (null if none)
+const jobFor = (sheetName, g) => Q.jobs.find(j => j.body.sheet === sheetName && j.body.row === g.row && j.status !== 'done') || null;
+const inQueue = (g) => { const j = jobFor(S.sheetName, g); return !!j && (j.status === 'queued' || j.status === 'sending'); };
 
 function fillSheetSelect() {
   $('sheetSel').innerHTML = Object.entries(S.sheets)
@@ -238,7 +278,7 @@ function fillSheetSelect() {
 
 function fillJump() {
   $('jumpSel').innerHTML = guests().map((g, i) =>
-    `<option value="${i}">${i + 1}. ${isSent(g) ? '✓ ' : ''}${g.phones.length ? '' : '⚠ '}${g.name}</option>`).join('');
+    `<option value="${i}">${i + 1}. ${isSent(g) ? '✓ ' : inQueue(g) ? '⏳ ' : ''}${g.phones.length ? '' : '⚠ '}${g.name}</option>`).join('');
   $('jumpSel').value = S.idx;
 }
 
@@ -251,18 +291,28 @@ function renderGuest() {
   const g = cur();
   if (!g) return;
   $('guestPos').textContent = `${S.idx + 1} of ${guests().length} · Excel row ${g.row}`;
-  const b = $('guestBadge');
-  if (isSent(g)) { b.className = 'badge sent'; b.textContent = `Sent ${g.sent_at || ''}`; }
-  else if (!g.phones.length) { b.className = 'badge nophone'; b.textContent = 'No valid number'; }
-  else { b.className = 'badge todo'; b.textContent = 'Not sent'; }
+  renderBadge();
   $('name').value = g.name;
   $('phoneSel').classList.toggle('hide', g.phones.length < 2);
   $('phoneSel').innerHTML = g.phones.map(p => `<option>${p}</option>`).join('');
   $('phone').value = g.phones[0] || '';
   $('phoneRaw').textContent = g.phone_raw ? `In sheet: ${g.phone_raw}` : 'No number in sheet — type it above';
   $('jumpSel').value = S.idx;
+  scheduleWho();
   clearMsg();
   schedulePreview();
+}
+
+function renderBadge() {
+  const g = cur();
+  if (!g || S.mode !== 'sheet') return;
+  const b = $('guestBadge'), j = jobFor(S.sheetName, g);
+  if (isSent(g)) { b.className = 'badge sent'; b.textContent = `Sent ${g.sent_at || ''}`; }
+  else if (j && j.status === 'sending') { b.className = 'badge queued'; b.textContent = 'Sending now…'; }
+  else if (j && j.status === 'queued') { b.className = 'badge queued'; b.textContent = 'In queue'; }
+  else if (j) { b.className = 'badge failed'; b.textContent = j.status === 'cancelled' ? 'Cancelled (see queue)' : 'Failed (see queue)'; }
+  else if (!g.phones.length) { b.className = 'badge nophone'; b.textContent = 'No valid number'; }
+  else { b.className = 'badge todo'; b.textContent = 'Not sent'; }
 }
 
 function go(step) {
@@ -271,7 +321,7 @@ function go(step) {
   for (let n = 0; n < list.length; n++) {
     i += step;
     if (i < 0 || i >= list.length) return;
-    if (!$('skipSent').checked || !isSent(list[i])) break;
+    if (!$('skipSent').checked || !(isSent(list[i]) || inQueue(list[i]))) break;
   }
   S.idx = i; renderGuest();
 }
@@ -359,9 +409,15 @@ async function linkAccount() {
   }, 2000);
 }
 
-// ---------- send ----------
-async function send() {
-  if (S.sending) return;
+// ---------- send queue ----------
+// Each job is a snapshot of everything chosen when it was queued (name, number, variant, file, font,
+// size, message, Sangeet, sender), so later edits in the form don't change it. One job runs at a time.
+const Q = { jobs: [], seq: 0, running: false };
+const GAP_MS = 5000;
+const PARTS_LABEL = (b) => [b.send_msg && 'Message', b.send_wedding && 'Wedding', b.sangeet && 'Sangeet'].filter(Boolean).join(' + ');
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+function send() {   // "Send to queue"
   const body = { ...stampBody(), phone: $('phone').value.trim(), caption: $('caption').value,
                  account: $('account').value, sangeet: $('sangeetOn').checked ? S.sangeet : null,
                  send_msg: S.mode === 'sheet' || $('msgOn').checked,
@@ -373,52 +429,115 @@ async function send() {
   const g = S.mode === 'sheet' ? cur() : null;
   if (g) {
     body.sheet = S.sheetName; body.row = g.row;
+    body.sheet_name = g.name;   // original name in the sheet, used to find the row even if the name was edited
+    body.sheet_phone_raw = g.phone_raw || '';   // original number cell, to record an edited number next to it
+    const existing = jobFor(S.sheetName, g);
+    if (existing && (existing.status === 'queued' || existing.status === 'sending'))
+      return show('warn', `${g.name} is already in the queue.`);
     if (isSent(g) && !confirm(`${g.name} is already marked Sent. Send again?`)) return;
+    if (existing) removeJob(existing.id);   // replace an old failed/cancelled entry for this guest
   }
-  S.sending = true; $('sendBtn').disabled = true; $('sendBtn').textContent = 'Sending…';
-  $('cancelBtn').classList.remove('hide'); $('cancelBtn').disabled = false;
-  $('cancelBtn').textContent = '✕ Cancel sending';
-  $('cancelBtn').onclick = async () => {
-    $('cancelBtn').disabled = true; $('cancelBtn').textContent = 'Cancelling…';
-    try { await api(`/api/wa/accounts/${encodeURIComponent(body.account)}/cancel`, {}); }
-    catch (e) { $('cancelBtn').disabled = false; $('cancelBtn').textContent = '✕ Cancel sending'; }
-  };
-  const head = `Sending to +91 ${body.phone}…`;
-  show('info', head);
-  // live progress from the WhatsApp service: which part is going out and for how long
+  const variantName = (S.templates[body.variant] || '').replace(/^\d+\.\s*/, '');
+  Q.jobs.push({ id: ++Q.seq, body, skip: [], status: 'queued', text: 'Waiting…',
+                meta: `+91 ${body.phone} · ${PARTS_LABEL(body)}${body.send_wedding ? ` · ${variantName}${body.compressed ? ' (small)' : ''}` : ''}` });
+  renderQueue();
+  if (g) { fillJump(); go(1); }
+  else { $('name').value = ''; $('phone').value = ''; scheduleWho(); $('name').focus(); schedulePreview(); }
+  show('ok', `Added to queue: ${body.name}`);
+  pump();
+}
+
+function removeJob(id) {
+  Q.jobs = Q.jobs.filter(j => j.id !== id || j.status === 'sending');
+  renderQueue(); fillJump(); renderBadge();
+}
+
+function retryJob(id) {
+  const j = Q.jobs.find(x => x.id === id);
+  if (!j) return;
+  // move to the end of the queue; parts that already reached the guest are skipped
+  Q.jobs = Q.jobs.filter(x => x.id !== id).concat(j);
+  j.status = 'queued';
+  j.text = j.skip.length ? `Waiting… (will skip already sent: ${j.skip.join(', ')})` : 'Waiting…';
+  renderQueue(); fillJump(); renderBadge(); pump();
+}
+
+async function cancelJob(id) {
+  const j = Q.jobs.find(x => x.id === id);
+  if (!j || j.status !== 'sending') return;
+  j.cancelling = true; renderQueue();
+  try { await api(`/api/wa/accounts/${encodeURIComponent(j.body.account)}/cancel`, {}); }
+  catch { j.cancelling = false; renderQueue(); }
+}
+
+async function pump() {
+  if (Q.running) return;
+  Q.running = true;
+  try {
+    let first = true;
+    for (let j; (j = Q.jobs.find(x => x.status === 'queued')); first = false) {
+      if (!first) await new Promise(r => setTimeout(r, GAP_MS));   // fixed gap between two sends
+      if (j.status !== 'queued' || !Q.jobs.includes(j)) continue;   // removed while waiting
+      await runJob(j);
+    }
+  } finally { Q.running = false; }
+}
+
+async function runJob(j) {
+  j.status = 'sending'; j.text = 'Starting…'; j.cancelling = false;
+  renderQueue(); renderBadge(); fillJump();
   const t0 = Date.now();
   const poll = setInterval(async () => {
     try {
-      const a = await fetch(`/api/wa/accounts/${encodeURIComponent(body.account)}`).then(r => r.json());
+      const a = await fetch(`/api/wa/accounts/${encodeURIComponent(j.body.account)}`).then(r => r.json());
       const p = a.progress;
-      if (!S.sending || !p) return;
+      if (j.status !== 'sending' || !p) return;
       const lines = p.done.map(d => `✓ ${d}`);
-      const what = p.state === 'checking number' ? 'Checking the number on WhatsApp'
-        : p.state === 'waiting' ? 'Waiting a few seconds (safety gap)'
-        : `${p.label}: ${p.state}`;
-      lines.push(`⏳ ${what}… (${p.step + 1} of ${p.total})`);
-      show('info', `${head}\n${lines.join('\n')}\n${Math.round((Date.now() - t0) / 1000)} s`);
-    } catch { /* keep the last message */ }
+      lines.push(p.state === 'checking number' ? '⏳ Checking the number on WhatsApp…'
+        : p.state === 'waiting' ? '⏳ Waiting a few seconds…'
+        : `⏳ ${p.label}: ${p.state}… (${p.step + 1}/${p.total})`);
+      j.text = `${lines.join('\n')}\n${Math.round((Date.now() - t0) / 1000)} s`;
+      renderQueue();
+    } catch { /* keep last text */ }
   }, 1000);
   try {
-    const r = await api('/api/send', body);
-    if (g) {
-      g.status = 'Sent'; g.sent_at = new Date().toLocaleString('en-IN');
-      fillSheetSelect(); fillJump(); updateProgress();
+    const r = await api('/api/send', { ...j.body, skip: j.skip });
+    j.status = 'done';
+    j.text = r.markError ? `✓ Sent. ⚠ Not marked in sheet (${r.markError}), mark it by hand.`
+      : r.sheetSaved === false ? '✓ Sent. Sheet not reachable, Sent mark will be saved later.'
+      : r.sheetSaved ? '✓ Sent and marked in sheet.' : '✓ Sent.';
+    if (j.body.sheet) {
+      const g = (S.sheets[j.body.sheet] || []).find(x => x.row === j.body.row);
+      if (g) { g.status = 'Sent'; g.sent_at = new Date().toLocaleString('en-IN'); }
+      fillSheetSelect(); updateProgress();
     }
-    const note = r.markError ? `\n⚠ Could not mark it in the sheet (${r.markError}). Mark it by hand.`
-      : r.sheetSaved === false ? `\n⚠ ${r.source} not reachable right now — the Sent mark will be written automatically later.`
-      : r.sheetSaved ? `\nMarked Sent in ${r.source}.` : '';
-    if (g) { go(1); }
-    show(r.sheetSaved ? 'ok' : r.sheetSaved === false ? 'warn' : 'ok', `✓ Sent to ${body.name} (+91 ${body.phone}).${note}`);
   } catch (e) {
-    show('err', `Not sent: ${e.message}\nThe sheet was NOT marked.`);
+    j.skip = [...new Set([...j.skip, ...(e.sent || [])])];
+    j.status = e.cancelled ? 'cancelled' : 'failed';
+    j.text = `${e.cancelled ? '✕' : '⚠'} ${e.message}` + (j.body.sheet ? '\nNot marked in the sheet.' : '');
   } finally {
     clearInterval(poll);
-    $('cancelBtn').classList.add('hide');
-    S.sending = false; $('sendBtn').disabled = false; $('sendBtn').textContent = 'Send on WhatsApp';
-    loadAccounts();
+    renderQueue(); renderBadge(); fillJump(); loadAccounts();
   }
+}
+
+function renderQueue() {
+  const active = Q.jobs.filter(j => j.status === 'queued' || j.status === 'sending').length;
+  const done = Q.jobs.filter(j => j.status === 'done').length;
+  $('qCount').textContent = Q.jobs.length ? `· ${active} waiting · ${done} done` : '';
+  if (!Q.jobs.length) { $('qList').innerHTML = '<div class="muted">Queue is empty.</div>'; return; }
+  $('qList').innerHTML = Q.jobs.map(j => {
+    const btn = (act, label, extra = '') => `<button data-act="${act}" data-id="${j.id}" ${extra}>${label}</button>`;
+    const buttons =
+      j.status === 'sending' ? btn('cancel', j.cancelling ? 'Cancelling…' : '✕ Cancel', j.cancelling ? 'disabled' : '')
+      : j.status === 'queued' || j.status === 'done' ? btn('remove', 'Remove')
+      : btn('retry', '↻ Retry') + btn('remove', 'Remove');
+    return `<div class="job ${j.status}">
+      <div class="jn">${j.status === 'sending' ? '⏳ ' : ''}${esc(j.body.name)}</div>
+      <div class="jm">${esc(j.meta)}${j.body.sheet ? ` · row ${j.body.row}` : ' · manual'}</div>
+      <div class="js">${esc(j.text)}</div>
+      <div class="jb">${buttons}</div></div>`;
+  }).join('');
 }
 
 // ---------- mode ----------
@@ -429,7 +548,35 @@ function setMode(m) {
   $('partsBox').classList.toggle('hide', m !== 'manual');
   clearMsg();
   if (m === 'sheet') renderGuest();
-  else { $('name').value = ''; $('phone').value = ''; $('phoneSel').classList.add('hide'); $('phoneRaw').textContent = ''; $('name').focus(); schedulePreview(); }
+  else { $('name').value = ''; $('phone').value = ''; $('phoneSel').classList.add('hide'); $('phoneRaw').textContent = ''; scheduleWho(); $('name').focus(); schedulePreview(); }
+}
+
+// ---------- who is this number on WhatsApp ----------
+let whoTimer, whoSeq = 0;
+function scheduleWho() { clearTimeout(whoTimer); whoTimer = setTimeout(lookupWho, 500); }
+async function lookupWho() {
+  const box = $('waWho'), seq = ++whoSeq;
+  const phone = $('phone').value.replace(/\D/g, '').slice(-10), acc = $('account').value;
+  if (!/^[6-9]\d{9}$/.test(phone) || !acc) { box.className = 'wa-who hide'; return; }
+  box.className = 'wa-who wait'; box.textContent = 'Checking WhatsApp…';
+  try {
+    const r = await fetch(`/api/wa/accounts/${encodeURIComponent(acc)}/lookup?phone=${phone}`);
+    const j = await r.json();
+    if (seq !== whoSeq) return;                       // number changed meanwhile
+    if (!r.ok) throw new Error(j.detail?.error || j.detail || 'lookup failed');
+    if (!j.exists) { box.className = 'wa-who none'; box.textContent = '⚠ This number is not on WhatsApp'; return; }
+    const lines = [];
+    if (j.savedName) lines.push(`<b>${esc(j.savedName)}</b> <span class="ab">(saved in your phone)</span>`);
+    else lines.push(`<span class="ab">Not saved in your phone${j.contactsSynced ? '' : ' (contacts still loading)'}</span>`);
+    if (j.waName && j.waName !== j.savedName) lines.push(`~${esc(j.waName)} <span class="ab">(their WhatsApp name)</span>`);
+    if (j.about) lines.push(`<span class="ab">${esc(j.about)}</span>`);
+    box.className = 'wa-who';
+    box.innerHTML = (j.photo ? `<a href="${esc(j.photo)}" target="_blank" rel="noreferrer" title="Open full photo"><img src="${esc(j.photo)}" alt="" referrerpolicy="no-referrer"></a>` : '') +
+                    `<div>✓ On WhatsApp<br>${lines.join('<br>')}</div>`;
+  } catch (e) {
+    if (seq !== whoSeq) return;
+    box.className = 'wa-who wait'; box.textContent = `Could not check WhatsApp: ${e.message}`;
+  }
 }
 
 // ---------- boot ----------
@@ -461,7 +608,8 @@ async function boot() {
   };
   $('prevBtn').onclick = () => go(-1);
   $('nextBtn').onclick = async () => { go(1); };
-  $('phoneSel').onchange = () => { $('phone').value = $('phoneSel').value; };
+  $('phoneSel').onchange = () => { $('phone').value = $('phoneSel').value; scheduleWho(); };
+  $('phone').oninput = scheduleWho;
   $('name').oninput = schedulePreview;
   $('font').onchange = schedulePreview;
   $('bold').onchange = schedulePreview;
@@ -479,7 +627,7 @@ async function boot() {
     S.defaults = { font: $('font').value, align: S.settings.align, font_size: S.settings.size, bold: $('bold').checked, compressed: S.compressed, dx: S.settings.dx, dy: S.settings.dy };
     show('ok', 'Saved as default for all guests.');
   };
-  $('account').onchange = loadAccounts;
+  $('account').onchange = () => { loadAccounts(); scheduleWho(); };
   $('addAcc').onclick = linkAccount;
   $('logoutAcc').onclick = async () => {
     const id = $('account').value;
@@ -490,6 +638,20 @@ async function boot() {
   };
   $('qrClose').onclick = () => { clearInterval(qrPoll); $('qrModal').classList.remove('show'); loadAccounts(); };
   $('sendBtn').onclick = send;
+  $('qList').onclick = (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const id = +b.dataset.id;
+    if (b.dataset.act === 'remove') removeJob(id);
+    else if (b.dataset.act === 'retry') retryJob(id);
+    else if (b.dataset.act === 'cancel') cancelJob(id);
+  };
+  $('qClear').onclick = () => { Q.jobs = Q.jobs.filter(j => j.status !== 'done'); renderQueue(); };
+  // the queue lives in this page: warn before closing/reloading while something is still to be sent
+  window.addEventListener('beforeunload', (e) => {
+    if (Q.jobs.some(j => j.status === 'queued' || j.status === 'sending')) { e.preventDefault(); e.returnValue = ''; }
+  });
+  renderQueue();
 
   await loadGuests(false);
   renderGuest();

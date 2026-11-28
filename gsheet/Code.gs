@@ -60,5 +60,9 @@ function mark_(m) {
   if (idx < 0) return { ok: false, error: 'guest not found: ' + m.name };
   sh.getRange(1, 3, 1, STATUS_HEADERS.length).setValues([STATUS_HEADERS]);
   sh.getRange(idx + 1, 3, 1, 5).setValues([['Sent', m.sent_at, m.invite, "'" + m.sent_to, m.sender]]);
+  // Name / number edited in the app before sending: the app sends the full new cell text
+  // ("original (edited)", or just the number when the cell was empty).
+  if (m.name_cell) sh.getRange(idx + 1, 1).setValue(m.name_cell);
+  if (m.phone_cell && !digits(values[idx][1]).includes(m.sent_to)) sh.getRange(idx + 1, 2).setValue("'" + m.phone_cell);
   return { ok: true, row: idx + 1 };
 }
