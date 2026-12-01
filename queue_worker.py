@@ -163,8 +163,9 @@ class SendQueue:
                     return {"where": "queue", "status": j["status"], "sent_at": "", "sender": b.get("account", ""),
                             "sheet": b.get("sheet") or "(manual)", "row": b.get("row") or "", "name": b.get("name", "")}
         hit = None
-        log = Path(sheet.SENT_LOG)
-        if log.exists():
+        for log in (Path(sheet.SENT_LOG), Path(sheet.SENT_LOG_UNSAVED)):   # unsaved = logged while Excel had it open
+            if not log.exists():
+                continue
             try:
                 with log.open(encoding="utf-8-sig", newline="") as f:
                     for row in csv.DictReader(f):

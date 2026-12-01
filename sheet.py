@@ -19,7 +19,8 @@ SECRETS = APP / "private" / "secrets.json"
 STATUS_HEADERS = ["Status", "Sent At", "Invite", "Sent To", "Sender"]  # columns C..G
 STATUS_COL = 3
 PENDING = APP / "pending_marks.csv"   # marks not yet written (Excel open / no internet)
-SENT_LOG = APP / "sent_log.csv"       # permanent record of every successful send
+SENT_LOG = APP / "sent_log.csv"
+SENT_LOG_UNSAVED = APP / "sent_log_unsaved.csv"   # sends logged while sent_log.csv was locked       # permanent record of every successful send
 FIELDS = ["sheet", "row", "name", "sent_at", "invite", "sent_to", "sender", "name_cell", "phone_cell"]
 
 
@@ -177,7 +178,19 @@ def _write_csv(path: Path, rows: list[dict], append: bool) -> None:
 
 
 def log_sent(mark: dict) -> None:
-    _write_csv(SENT_LOG, [mark], append=True)
+    """Never fails a send that already reached WhatsApp: if sent_log.csv is locked (open in Excel),
+    the line waits in sent_log_unsaved.csv and is moved into sent_log.csv on the next send."""
+    rows = []
+    if SENT_LOG_UNSAVED.exists():
+        with SENT_LOG_UNSAVED.open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+    rows.append(mark)
+    try:
+        _write_csv(SENT_LOG, rows, append=True)
+    except OSError:
+        _write_csv(SENT_LOG_UNSAVED, [mark], append=True)
+        return
+    SENT_LOG_UNSAVED.unlink(missing_ok=True)
 
 
 def mark_sent(mark: dict) -> bool:

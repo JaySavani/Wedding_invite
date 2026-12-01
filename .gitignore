@@ -5,6 +5,7 @@ wa/node_modules/
 # Generated invites and guest data (names + phone numbers)
 out/
 sent_log.csv
+sent_log_unsaved.csv
 pending_marks.csv
 *.xlsx
 
