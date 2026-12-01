@@ -15,11 +15,13 @@ from pathlib import Path
 import openpyxl
 
 APP = Path(__file__).parent
-SECRETS = APP / "private" / "secrets.json"
+# This old-version copy shares its data with the main folder (same sheet key, send log, pending marks)
+DATA = APP.parent / "invite-app"
+SECRETS = DATA / "private" / "secrets.json"
 STATUS_HEADERS = ["Status", "Sent At", "Invite", "Sent To", "Sender"]  # columns C..G
 STATUS_COL = 3
-PENDING = APP / "pending_marks.csv"   # marks not yet written (Excel open / no internet)
-SENT_LOG = APP / "sent_log.csv"       # permanent record of every successful send
+PENDING = DATA / "pending_marks.csv"   # marks not yet written (Excel open / no internet)
+SENT_LOG = DATA / "sent_log.csv"       # permanent record of every successful send
 FIELDS = ["sheet", "row", "name", "sent_at", "invite", "sent_to", "sender", "name_cell", "phone_cell"]
 
 
