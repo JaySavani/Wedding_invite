@@ -277,7 +277,7 @@ function clearMsg() { $('msg').className = 'msg'; }
 
 function seg(el, opts, current, onPick) {
   el.innerHTML = '';
-  for (const [v, label] of Object.entries(opts)) {
+  for (const [v, label] of (Array.isArray(opts) ? opts : Object.entries(opts))) {   // array keeps the order
     const b = document.createElement('button');
     b.dataset.v = v; b.textContent = label; b.className = v === current ? 'on' : '';
     b.onclick = () => { onPick(v); [...el.children].forEach(c => c.classList.toggle('on', c.dataset.v === v)); };
@@ -315,7 +315,7 @@ function updateProgress() {
 
 function renderGuest() {
   const g = cur();
-  if (!g) return;
+  if (!g || S.mode !== 'sheet') return;   // the list may finish loading after switching to Manual
   $('guestPos').textContent = `${S.idx + 1} of ${guests().length} · Excel row ${g.row}`;
   renderBadge();
   $('name').value = g.name;
@@ -745,10 +745,14 @@ async function boot() {
   $('font').value = init.defaults.font;
   $('bold').checked = !!init.defaults.bold;
   $('caption').value = init.caption;
-  S.templates = Object.fromEntries(Object.entries(init.templates).map(([k, v]) => [k, `${k}. ${v}`]));
-  S.sangeetOpts = Object.fromEntries(Object.entries(init.sangeet).map(([k, v]) => [k, `${k}. ${v}`]));
-  seg($('variantSeg'), S.templates, S.variant, v => { S.variant = v; schedulePreview(); });
-  seg($('sangeetSeg'), S.sangeetOpts, S.sangeet, v => { S.sangeet = v; });
+  // Options in the order set on the Settings page, numbered by position
+  const ordered = (kind) => init.invites.filter(i => i.kind === kind).map((i, n) => [i.id, `${n + 1}. ${i.label}`]);
+  const wed = ordered('wedding'), sng = ordered('sangeet');
+  S.templates = Object.fromEntries(wed); S.sangeetOpts = Object.fromEntries(sng);
+  if (!S.templates[S.variant]) S.variant = wed[0]?.[0];      // the default option may have been deleted
+  if (!S.sangeetOpts[S.sangeet]) S.sangeet = sng[0]?.[0];
+  seg($('variantSeg'), wed, S.variant, v => { S.variant = v; schedulePreview(); });
+  seg($('sangeetSeg'), sng, S.sangeet, v => { S.sangeet = v; });
   S.compressed = !!init.defaults.compressed;
   seg($('qualitySeg'), { orig: 'Original (~13 MB)', comp: 'Compressed (~5 MB)' }, S.compressed ? 'comp' : 'orig',
       v => { S.compressed = v === 'comp'; schedulePreview(); });
