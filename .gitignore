@@ -15,3 +15,6 @@ __pycache__/
 
 # Secrets (Google Sheet link + key, filled-in Apps Script)
 private/
+
+# Invite PDFs uploaded in Settings (and their compressed copies)
+pdfs/

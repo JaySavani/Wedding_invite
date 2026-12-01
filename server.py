@@ -1,6 +1,7 @@
 """Wedding invite app: preview personalized PDFs and send them via the local WhatsApp service."""
 import hashlib
 import json
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -23,7 +24,7 @@ PAGES = OUT / "pages"
 SENT = OUT / "sent"
 for d in (PREVIEW, PAGES, SENT):
     d.mkdir(parents=True, exist_ok=True)
-WA = "http://127.0.0.1:3001"
+WA = os.environ.get("WA_URL", "http://127.0.0.1:3001")
 WEDDING_FILENAME = "Savani Family - Wedding Invitation.pdf"
 SANGEET_FILENAME = "Savani Family - Sangeet Invitation.pdf"
 

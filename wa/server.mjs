@@ -10,7 +10,7 @@ import makeWASocket, {
   Browsers, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState,
 } from 'baileys';
 
-const PORT = 3001;
+const PORT = +process.env.WA_PORT || 3001;
 const AUTH_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'auth');
 const MIN_GAP_MS = 5000;    // safety gap between two sends from the same number
 const MAX_GAP_MS = 5000;
