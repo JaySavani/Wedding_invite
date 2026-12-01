@@ -1,7 +1,7 @@
 """After each successful send, add the guest (Name, Number) to the Excel file that lists guests by wedding card.
 
 Tab = which wedding card was sent (config "type_log.tabs" maps a card label to a tab name; an unmapped card
-gets a tab named after its label). Sends without a wedding card go to "Not included". A number already in
+gets a tab named after its label). Sends without a wedding card (Sangeet or message only) are skipped. A number already in
 that tab is updated instead of added twice. If Excel has the file open, the entry waits in
 type_log_pending.json and is written on the next send.
 """
@@ -21,7 +21,6 @@ DEFAULTS = {
     "path": "J:/Janvi&Akshit/Sent invites by type.xlsx",
     "tabs": {"Sarvo+Sarvo": "Sarvo", "Sajode+Sarvo": "Sajode+Sarvo",
              "Mandap+Sajode": "Sajode", "Sajode+Sajode": "Sajode+Sajode"},
-    "no_card_tab": "Not included",
 }
 _lock = threading.Lock()
 
@@ -30,11 +29,8 @@ def settings() -> dict:
     return {**DEFAULTS, **pdfgen.load_config().get("type_log", {})}
 
 
-def tab_for(card_label: str | None) -> str:
-    s = settings()
-    if not card_label:
-        return s["no_card_tab"]
-    return s["tabs"].get(card_label, card_label)[:31]   # Excel tab names: max 31 characters
+def tab_for(card_label: str) -> str:
+    return settings()["tabs"].get(card_label, card_label)[:31]   # Excel tab names: max 31 characters
 
 
 def _read_pending() -> list[dict]:
@@ -71,6 +67,8 @@ def _write(entries: list[dict]) -> None:
 
 def record(name: str, phone: str, card_label: str | None) -> bool:
     """Add/update the guest in the right tab. Returns False if it had to wait (file open in Excel)."""
+    if not card_label:          # no wedding card sent (Sangeet or message only): not listed
+        return True
     with _lock:
         entries = _read_pending() + [{"tab": tab_for(card_label), "name": " ".join(name.split()), "phone": phone}]
         try:
