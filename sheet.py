@@ -162,13 +162,14 @@ def _write(marks: list[dict]) -> list[str]:
 def _read_pending() -> list[dict]:
     if not PENDING.exists():
         return []
-    with PENDING.open(encoding="utf-8", newline="") as f:
+    with PENDING.open(encoding="utf-8-sig", newline="") as f:
         return list(csv.DictReader(f))
 
 
 def _write_csv(path: Path, rows: list[dict], append: bool) -> None:
     new = not path.exists() or not append
-    with path.open("a" if append else "w", encoding="utf-8", newline="") as f:
+    # utf-8-sig: Excel shows Gujarati correctly (the marker is only written at the start of a new file)
+    with path.open("a" if append else "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FIELDS)
         if new:
             w.writeheader()
