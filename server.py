@@ -14,7 +14,9 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import invites
 import pdfgen
+import settings_api
 import sheet
 from contacts_api import router as contacts_router
 
@@ -32,6 +34,7 @@ SANGEET_FILENAME = "Savani Family - Sangeet Invitation.pdf"
 app = FastAPI()
 app.mount("/out", StaticFiles(directory=OUT), name="out")
 app.include_router(contacts_router)
+app.include_router(settings_api.router)
 
 
 class Stamp(BaseModel):
@@ -44,13 +47,14 @@ class Stamp(BaseModel):
     compressed: bool = False     # use the smaller compressed wedding PDF (compressed/ folder)
     dx: float = 0
     dy: float = 0
+    box: list[float] | None = None   # preview only: name box override from the Settings editor (PDF points)
 
 
 class SendReq(Stamp):
     phone: str
     caption: str = ""
     account: str
-    sangeet: str | None = None   # "1"/"2" to also send that Sangeet PDF, None = no Sangeet
+    sangeet: str | None = None   # Sangeet invite id ("s1", or old "1"/"2") to also send, None = no Sangeet
     send_msg: bool = True        # Manual mode can turn the message / wedding PDF off; sheet mode always sends both
     send_wedding: bool = True
     skip: list[str] = []         # retry: parts already delivered ("Message", "Wedding PDF", "Sangeet PDF")
@@ -76,18 +80,14 @@ def _sheet_edits(orig_name: str, sent_name: str, phone_raw: str, phone: str) -> 
 
 
 def _template(variant: str, compressed: bool = False) -> str:
-    cfg = pdfgen.load_config()
-    t = cfg["templates_compressed" if compressed else "templates"].get(variant)
-    if not t:
-        raise HTTPException(400, f"unknown invite variant {variant}")
-    if not Path(t).exists():
-        raise HTTPException(400, f"PDF not found: {t}")
-    return t
+    return invites.pdf_path(variant, compressed)
 
 
-def _stamp(s: Stamp, out: Path) -> Path:
+def _stamp(s: Stamp, out: Path, box=None) -> Path:
+    """box None = the invite's own name box (Settings), else the given override."""
     try:
-        return pdfgen.stamp(_template(s.variant, s.compressed), s.name, s.font, s.align, s.size, s.dx, s.dy, out, bold=s.bold)
+        return pdfgen.stamp(_template(s.variant, s.compressed), s.name, s.font, s.align, s.size, s.dx, s.dy, out,
+                            bold=s.bold, box=box or invites.box(s.variant))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -118,12 +118,15 @@ def index():
 
 @app.get("/api/init")
 def init():
-    cfg = pdfgen.load_config()
+    cfg = invites.load()
     return {
         "defaults": cfg["defaults"],
         "caption": cfg["caption"],
-        "templates": {k: Path(v).stem.split("_")[-1] for k, v in cfg["templates"].items()},
-        "sangeet": {k: Path(v).stem.split("_")[-1] for k, v in cfg["sangeet"].items()},
+        "templates": {i["id"]: i["label"] for i in invites.list("wedding")},
+        "sangeet": {i["id"]: i["label"] for i in invites.list("sangeet")},
+        "invites": [{"id": i["id"], "kind": i["kind"], "label": i["label"], "compressed": bool(i["compressed"])}
+                    for i in cfg["invites"]],   # ordered list (JS objects sort numeric keys first)
+        "queue_gap_s": cfg.get("queue_gap_s", 5),
         "source": sheet.source_label(),
     }
 
@@ -146,17 +149,20 @@ def guests():
 @app.post("/api/preview")
 def preview(s: Stamp):
     key = hashlib.md5(s.model_dump_json().encode()).hexdigest()[:12]
-    pdf = _stamp(s, PREVIEW / f"{key}.pdf")
+    box = s.box or invites.box(s.variant)
+    pdf = _stamp(s, PREVIEW / f"{key}.pdf", box)
     page1 = pdfgen.render_page(pdf, 0, 130, PREVIEW / f"{key}_p1.png")
-    zoom = pdfgen.render_page(pdf, 0, 300, PREVIEW / f"{key}_zoom.png", clip=pdfgen.name_zoom_clip())
-    # pages 2..n are identical to the template, render once per variant and reuse
+    zoom = pdfgen.render_page(pdf, 0, 300, PREVIEW / f"{key}_zoom.png", clip=pdfgen.name_zoom_clip(box))
+    # pages 2..n are identical to the template, render once per variant (and file version) and reuse
     with pdfgen.pymupdf.open(pdf) as d:
         count = d.page_count
+    tpl = Path(_template(s.variant, s.compressed))
+    ver = int(tpl.stat().st_mtime)
     pages = []
     for i in range(1, count):
-        p = PAGES / f"v{s.variant}{'c' if s.compressed else ''}_{i}.png"
+        p = PAGES / f"v{s.variant}{'c' if s.compressed else ''}_{ver}_{i}.png"
         if not p.exists():
-            pdfgen.render_page(Path(_template(s.variant, s.compressed)), i, 100, p)
+            pdfgen.render_page(tpl, i, 100, p)
         pages.append(f"/out/pages/{p.name}")
     return {"pdf": f"/out/preview/{pdf.name}", "page1": f"/out/preview/{page1.name}",
             "zoom": f"/out/preview/{zoom.name}", "pages": pages}
@@ -180,22 +186,21 @@ def send(r: SendReq):
         raise HTTPException(400, "Choose at least one: Message, Wedding or Sangeet")
     if r.send_msg and not r.caption.strip():
         raise HTTPException(400, "The message is empty")
-    cfg = pdfgen.load_config()
     # Order is fixed: message, then wedding PDF, then Sangeet PDF.
     files, invite_parts = [], []
     if r.send_wedding:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         pdf = _stamp(r, SENT / f"{pdfgen.safe_name(r.name)}_{phone}_{stamp}.pdf")
         files.append({"path": str(pdf.resolve()), "name": WEDDING_FILENAME, "label": "Wedding PDF"})
-        invite_parts.append(cfg["templates"][r.variant].rsplit("_", 1)[-1].removesuffix(".pdf")
-                            + (" (compressed)" if r.compressed else ""))
+        invite_parts.append(invites.get(r.variant)["label"] + (" (compressed)" if r.compressed else ""))
     if r.sangeet:
-        sg = cfg["sangeet"].get(r.sangeet)
-        if not sg:
+        sg_inv = invites.get(invites.norm_sangeet(r.sangeet))
+        if not sg_inv or sg_inv["kind"] != "sangeet":
             raise HTTPException(400, f"unknown sangeet option {r.sangeet}")
+        sg = invites.pdf_path(sg_inv["id"])
         # same file for every guest: "reuse" lets the WhatsApp service upload it once and reuse it
         files.append({"path": str(Path(sg).resolve()), "name": SANGEET_FILENAME, "label": "Sangeet PDF", "reuse": True})
-        invite_parts.append("Sangeet " + sg.rsplit("_", 1)[-1].removesuffix(".pdf"))
+        invite_parts.append("Sangeet " + sg_inv["label"])
     caption = r.caption.replace("{name}", r.name) if r.send_msg else ""
 
     # Retry: leave out the parts that already reached the guest on the failed attempt (no duplicates).
