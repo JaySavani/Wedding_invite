@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 import pdfgen
 import sheet
+import type_log
 
 APP = Path(__file__).parent
 OUT = APP / "out"
@@ -214,6 +215,10 @@ def send(r: SendReq):
             "sent_at": datetime.now().strftime("%d-%m-%Y %H:%M"), "invite": invite,
             "sent_to": phone, "sender": result.get("me") or r.account}
     sheet.log_sent(mark)
+    try:   # guests-by-card Excel file; never fails a send that already went out
+        type_log.record(r.name, phone, cfg["templates"][r.variant].rsplit("_", 1)[-1].removesuffix(".pdf") if r.send_wedding else None)
+    except Exception as e:
+        print(f"type log: {e}")
     saved, mark_error = None, None
     if r.sheet and r.row:
         # The sheet finds the row by row number + the name as it is written in the sheet. If the name was

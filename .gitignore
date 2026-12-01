@@ -18,3 +18,4 @@ private/
 
 # Invite PDFs uploaded in Settings (and their compressed copies)
 pdfs/
+type_log_pending.json
