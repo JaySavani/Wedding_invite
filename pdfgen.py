@@ -40,8 +40,9 @@ def safe_name(s: str) -> str:
 
 def stamp(template: str, name: str, font: str = "noto", align: str = "center",
           size: float | None = None, dx: float = 0, dy: float = 0, out: Path | None = None,
-          bold: bool = False) -> Path:
-    """Write `name` on page 1 of `template`, bottom-aligned on the dotted line. Returns the saved PDF path."""
+          bold: bool = False, box=None) -> Path:
+    """Write `name` on page 1 of `template`, bottom-aligned on the dotted line. Returns the saved PDF path.
+    `box` = the invite's own name box in PDF points [x0,y0,x1,y1]; None = the global config box."""
     cfg = load_config()
     if font not in FONTS:
         raise ValueError(f"unknown font {font}")
@@ -53,7 +54,7 @@ def stamp(template: str, name: str, font: str = "noto", align: str = "center",
     size = float(size or cfg["defaults"]["font_size"])
     css = _css(font, bold, align, size, cfg["color"])
     body = f"<div>{html.escape(name)}</div>"
-    box = pymupdf.Rect(cfg["box"]) + (dx, dy, dx, dy)
+    box = pymupdf.Rect(box or cfg["box"]) + (dx, dy, dx, dy)
 
     # measure on a scratch page (cheap) so we know how far to push the text down to the line
     scratch = pymupdf.open()
@@ -78,6 +79,6 @@ def render_page(pdf: Path, index: int, dpi: int, out: Path, clip=None) -> Path:
     return out
 
 
-def name_zoom_clip() -> pymupdf.Rect:
-    x0, y0, x1, y1 = load_config()["box"]
+def name_zoom_clip(box=None) -> pymupdf.Rect:
+    x0, y0, x1, y1 = box or load_config()["box"]
     return pymupdf.Rect(x0 - 50, y0 - 14, x1 + 20, y1 + 10)
