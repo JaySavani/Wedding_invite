@@ -7,7 +7,7 @@ import express from 'express';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import makeWASocket, {
-  Browsers, DisconnectReason, fetchLatestBaileysVersion, useMultiFileAuthState,
+  Browsers, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState,
 } from 'baileys';
 
 const PORT = 3001;
@@ -20,6 +20,12 @@ const ERROR_WAIT_MS = 8000; // after sending, watch this long for a rejection fr
 const logger = pino({ level: 'error' });
 
 let waVersion;
+/** WhatsApp refuses old client versions (error 405), so read the current one from web.whatsapp.com. */
+async function currentWaVersion() {
+  const live = await fetchLatestWaWebVersion().catch(() => null);
+  if (live?.isLatest) return live.version;
+  return (await fetchLatestBaileysVersion()).version;
+}
 const accounts = {}; // id -> {sock, state, qr, me, error, nextAllowed, day, count, sent: Map}
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -91,7 +97,7 @@ async function syncContacts(id, sock, keys) {
 
 async function connect(id) {
   const a = accounts[id];
-  waVersion ??= (await fetchLatestBaileysVersion()).version;
+  waVersion ??= await currentWaVersion();
   const { state, saveCreds } = await useMultiFileAuthState(path.join(AUTH_DIR, id));
   const sock = makeWASocket({
     auth: state, version: waVersion, logger, browser: Browsers.windows('Invite Sender'),
@@ -118,6 +124,7 @@ async function connect(id) {
         return;
       }
       if (a.stopped) return;
+      if (code === 405) waVersion = undefined;   // version too old for WhatsApp: fetch the current one on reconnect
       a.state = 'reconnecting'; a.error = u.lastDisconnect?.error?.message || null;
       setTimeout(() => connect(id).catch((e) => { a.state = 'error'; a.error = e.message; }), code === DisconnectReason.restartRequired ? 0 : 3000);
     }
