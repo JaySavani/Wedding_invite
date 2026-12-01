@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import pdfgen
+import queue_worker
 import sheet
 
 APP = Path(__file__).parent
@@ -167,8 +168,8 @@ def set_defaults(s: Stamp):
     return {"ok": True}
 
 
-@app.post("/api/send")
-def send(r: SendReq):
+def do_send(r: SendReq) -> dict:
+    """One send (used by the send queue and /api/send). Raises HTTPException on any failure."""
     phone = sheet.normalize_phone(r.phone)
     if not phone:
         raise HTTPException(400, "Enter a valid 10-digit mobile number")
@@ -202,7 +203,8 @@ def send(r: SendReq):
         caption = ""
     files = [f for f in files if f["label"] not in skip]
     if caption or files:
-        result = _wa("POST", "/send", {"account": r.account, "phone": phone, "files": files, "caption": caption},
+        result = _wa("POST", "/send", {"account": r.account, "phone": phone, "files": files, "caption": caption,
+                                    "minGapMs": int(queue_worker.gap_seconds() * 1000)},
                      timeout=1800)
     else:   # everything was already delivered earlier; only the Sent mark / log is left to do
         result = {"me": r.account}
@@ -226,6 +228,20 @@ def send(r: SendReq):
             saved, mark_error = False, str(e)
     return {"ok": True, "sheetSaved": saved, "markError": mark_error, "source": sheet.source_label(),
             "account": result}
+
+
+@app.post("/api/send")
+def send(r: SendReq):
+    return do_send(r)
+
+
+queue_worker.init(OUT / "queue.json", do_send, SendReq, _wa)
+app.include_router(queue_worker.router)
+
+
+@app.on_event("startup")
+def _start_queue():
+    queue_worker.Q.start()
 
 
 @app.get("/api/wa/accounts")

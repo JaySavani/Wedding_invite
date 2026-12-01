@@ -195,8 +195,10 @@ app.post('/send', (req, res) => {
   queues[account] = (queues[account] || Promise.resolve()).then(() => doSend(req.body, res));
 });
 
-async function doSend({ account, phone, files, caption }, res) {
+async function doSend({ account, phone, files, caption, minGapMs }, res) {
   const a = accounts[account];
+  // optional per-send gap from the app's queue setting (never below 3 s)
+  const gap = Number.isFinite(minGapMs) ? Math.max(3000, minGapMs) : null;
   if (!a || a.state !== 'ready') return res.status(409).json({ error: `Sender "${account}" is not connected (${a ? a.state : 'not started'})` });
   if (!/^[6-9]\d{9}$/.test(phone || '')) return res.status(400).json({ error: `Invalid 10-digit number: ${phone}` });
   // Strict order: text message first, then each PDF in the order given (wedding, then Sangeet).
@@ -242,11 +244,11 @@ async function doSend({ account, phone, files, caption }, res) {
     }
     if (a.day !== today()) { a.day = today(); a.count = 0; }
     a.count += 1;
-    a.nextAllowed = Date.now() + MIN_GAP_MS + Math.random() * (MAX_GAP_MS - MIN_GAP_MS);
+    a.nextAllowed = Date.now() + (gap ?? MIN_GAP_MS + Math.random() * (MAX_GAP_MS - MIN_GAP_MS));
     a.progress = null;
     res.json({ ok: true, to: phone, sent: done, ...view(account, a) });
   } catch (e) {
-    if (done.length) a.nextAllowed = Date.now() + MIN_GAP_MS;   // something went out: keep the safety gap
+    if (done.length) a.nextAllowed = Date.now() + (gap ?? MIN_GAP_MS);   // something went out: keep the safety gap
     if (e.message === CANCELLED) {
       return res.status(409).json({ cancelled: true, sent: done,
         error: done.length ? `Cancelled. Already sent before cancel: ${done.join(', ')}.` : 'Cancelled. Nothing was sent.' });
