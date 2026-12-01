@@ -230,9 +230,12 @@
 <section class="queue">
   <div class="qhead">
     <strong>Send queue <span id="qCount" class="muted"></span></strong>
-    <button id="qClear" title="Remove finished items from the list" style="padding:4px 10px;font-size:12px">Clear done</button>
+    <span style="display:flex;gap:6px">
+      <button id="qPause" title="Pause / resume the queue (the item sending now still finishes)" style="padding:4px 10px;font-size:12px">⏸ Pause</button>
+      <button id="qClear" title="Remove sent and cancelled items from the list" style="padding:4px 10px;font-size:12px">Clear finished</button>
+    </span>
   </div>
-  <div class="muted" style="margin-bottom:8px">Sends one at a time, 5 s apart. You can keep checking the next guest meanwhile.</div>
+  <div id="qNote" class="muted" style="margin-bottom:8px">Sends one at a time. You can keep checking the next guest meanwhile.</div>
   <div id="qList"></div>
 </section>
 </main>
@@ -263,6 +266,7 @@ async function api(path, body) {
     const err = new Error((d && typeof d === 'object' ? d.error : d) || j.error || r.statusText);
     err.sent = (d && d.sent) || [];          // parts already delivered before a failure
     err.cancelled = !!(d && d.cancelled);
+    err.status = r.status; err.detail = d;
     throw err;
   }
   return j;
@@ -285,9 +289,12 @@ function seg(el, opts, current, onPick) {
 const guests = () => S.sheets[S.sheetName] || [];
 const cur = () => guests()[S.idx];
 const isSent = (g) => String(g.status).toLowerCase() === 'sent';
-// the queue job for this sheet guest that is still waiting/sending/failed (null if none)
-const jobFor = (sheetName, g) => Q.jobs.find(j => j.body.sheet === sheetName && j.body.row === g.row && j.status !== 'done') || null;
-const inQueue = (g) => { const j = jobFor(S.sheetName, g); return !!j && (j.status === 'queued' || j.status === 'sending'); };
+// the queue job for this sheet guest that is still waiting/sending/failed (null if none); a waiting/sending one wins
+const jobFor = (sheetName, g) => {
+  const js = Q.jobs.filter(j => j.body.sheet === sheetName && j.body.row === g.row && j.status !== 'done');
+  return js.find(j => j.status === 'queued' || j.status === 'running') || js[js.length - 1] || null;
+};
+const inQueue = (g) => { const j = jobFor(S.sheetName, g); return !!j && (j.status === 'queued' || j.status === 'running'); };
 
 function fillSheetSelect() {
   $('sheetSel').innerHTML = Object.entries(S.sheets)
@@ -327,7 +334,7 @@ function renderBadge() {
   if (!g || S.mode !== 'sheet') return;
   const b = $('guestBadge'), j = jobFor(S.sheetName, g);
   if (isSent(g)) { b.className = 'badge sent'; b.textContent = `Sent ${g.sent_at || ''}`; }
-  else if (j && j.status === 'sending') { b.className = 'badge queued'; b.textContent = 'Sending now…'; }
+  else if (j && j.status === 'running') { b.className = 'badge queued'; b.textContent = 'Sending now…'; }
   else if (j && j.status === 'queued') { b.className = 'badge queued'; b.textContent = 'In queue'; }
   else if (j) { b.className = 'badge failed'; b.textContent = j.status === 'cancelled' ? 'Cancelled (see queue)' : 'Failed (see queue)'; }
   else if (!g.phones.length) { b.className = 'badge nophone'; b.textContent = 'No valid number'; }
@@ -430,14 +437,22 @@ async function linkAccount() {
 }
 
 // ---------- send queue ----------
+// The queue runs in the app server (keeps going if this page is closed or reloaded); this page polls it.
 // Each job is a snapshot of everything chosen when it was queued (name, number, variant, file, font,
 // size, message, Sangeet, sender), so later edits in the form don't change it. One job runs at a time.
-const Q = { jobs: [], seq: 0, running: false };
-const GAP_MS = 5000;
+const Q = { jobs: [], paused: false, gap: 5, progress: null, sig: null, cancelling: new Set() };
 const PARTS_LABEL = (b) => [b.send_msg && 'Message', b.send_wedding && 'Wedding', b.sangeet && 'Sangeet'].filter(Boolean).join(' + ');
 const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const isActive = (j) => j.status === 'queued' || j.status === 'running';
 
-function send() {   // "Send to queue"
+function dupText(d) {
+  const where = `${d.name ? d.name + ' · ' : ''}${d.sheet || '(manual)'}${d.row ? `, row ${d.row}` : ''}`;
+  return d.where === 'queue'
+    ? `+91 ${d.phone} is already in the queue${d.status === 'running' ? ' (sending now)' : ''} from ${d.sender} (${where}). Add again?`
+    : `Already sent to +91 ${d.phone} on ${d.sent_at} from ${d.sender} (${where}). Send again?`;
+}
+
+async function send() {   // "Send to queue"
   const body = { ...stampBody(), phone: $('phone').value.trim(), caption: $('caption').value,
                  account: $('account').value, sangeet: $('sangeetOn').checked ? S.sangeet : null,
                  send_msg: S.mode === 'sheet' || $('msgOn').checked,
@@ -447,117 +462,146 @@ function send() {   // "Send to queue"
   if (!/^\d{10}$/.test(body.phone.replace(/\D/g, '').slice(-10)) ) return show('err', 'Enter a 10-digit mobile number.');
   if (!body.account) return show('err', 'Link a WhatsApp number first (+ Link number).');
   const g = S.mode === 'sheet' ? cur() : null;
+  let existing = null, force = false;
   if (g) {
     body.sheet = S.sheetName; body.row = g.row;
     body.sheet_name = g.name;   // original name in the sheet, used to find the row even if the name was edited
     body.sheet_phone_raw = g.phone_raw || '';   // original number cell, to record an edited number next to it
-    const existing = jobFor(S.sheetName, g);
-    if (existing && (existing.status === 'queued' || existing.status === 'sending'))
-      return show('warn', `${g.name} is already in the queue.`);
-    if (isSent(g) && !confirm(`${g.name} is already marked Sent. Send again?`)) return;
-    if (existing) removeJob(existing.id);   // replace an old failed/cancelled entry for this guest
+    existing = jobFor(S.sheetName, g);
+    if (existing && isActive(existing)) return show('warn', `${g.name} is already in the queue.`);
+    if (isSent(g)) { if (!confirm(`${g.name} is already marked Sent. Send again?`)) return; force = true; }
   }
   const variantName = (S.templates[body.variant] || '').replace(/^\d+\.\s*/, '');
-  Q.jobs.push({ id: ++Q.seq, body, skip: [], status: 'queued', text: 'Waiting…',
-                meta: `+91 ${body.phone} · ${PARTS_LABEL(body)}${body.send_wedding ? ` · ${variantName}${body.compressed ? ' (small)' : ''}` : ''}` });
+  const meta = `+91 ${body.phone} · ${PARTS_LABEL(body)}${body.send_wedding ? ` · ${variantName}${body.compressed ? ' (small)' : ''}` : ''}`;
+  $('sendBtn').disabled = true;
+  let job;
+  try {
+    const add = (f) => api('/api/queue', { body, label: body.name, meta, force: f });
+    try { job = await add(force); }
+    catch (e) {
+      const d = e.detail && e.detail.duplicate;   // number already queued, or already in the sent log
+      if (!d) throw e;
+      if (!confirm(dupText(d))) return;
+      job = await add(true);
+    }
+  } catch (e) { return show('err', e.message); }
+  finally { $('sendBtn').disabled = false; }
+  if (existing) queueCall('DELETE', `/api/queue/${existing.id}`).catch(() => {});   // replace an old failed/cancelled entry
+  Q.jobs = Q.jobs.filter(j => j !== existing).concat(job);
   renderQueue();
   if (g) { fillJump(); go(1); }
   else { $('name').value = ''; $('phone').value = ''; scheduleWho(); $('name').focus(); schedulePreview(); }
   show('ok', `Added to queue: ${body.name}`);
-  pump();
+  pollQueue();
 }
 
-function removeJob(id) {
-  Q.jobs = Q.jobs.filter(j => j.id !== id || j.status === 'sending');
-  renderQueue(); fillJump(); renderBadge();
+async function queueCall(method, path) {
+  if (method === 'POST') return api(path, {});
+  const r = await fetch(path, { method });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error((j.detail && j.detail.error) || j.detail || r.statusText);
+  return j;
 }
 
-function retryJob(id) {
-  const j = Q.jobs.find(x => x.id === id);
-  if (!j) return;
-  // move to the end of the queue; parts that already reached the guest are skipped
-  Q.jobs = Q.jobs.filter(x => x.id !== id).concat(j);
-  j.status = 'queued';
-  j.text = j.skip.length ? `Waiting… (will skip already sent: ${j.skip.join(', ')})` : 'Waiting…';
-  renderQueue(); fillJump(); renderBadge(); pump();
-}
-
-async function cancelJob(id) {
-  const j = Q.jobs.find(x => x.id === id);
-  if (!j || j.status !== 'sending') return;
-  j.cancelling = true; renderQueue();
-  try { await api(`/api/wa/accounts/${encodeURIComponent(j.body.account)}/cancel`, {}); }
-  catch { j.cancelling = false; renderQueue(); }
-}
-
-async function pump() {
-  if (Q.running) return;
-  Q.running = true;
+async function queueAction(act, id) {
   try {
-    let first = true;
-    for (let j; (j = Q.jobs.find(x => x.status === 'queued')); first = false) {
-      if (!first) await new Promise(r => setTimeout(r, GAP_MS));   // fixed gap between two sends
-      if (j.status !== 'queued' || !Q.jobs.includes(j)) continue;   // removed while waiting
-      await runJob(j);
+    if (act === 'remove') await queueCall('DELETE', `/api/queue/${id}`);
+    else if (act === 'retry') await queueCall('POST', `/api/queue/${id}/retry`);
+    else if (act === 'cancel') {
+      Q.cancelling.add(id); renderQueue();
+      const r = await queueCall('POST', `/api/queue/${id}/cancel`);
+      if (r && r.ok === false) { Q.cancelling.delete(id); show('warn', r.error || 'Could not cancel.'); }
     }
-  } finally { Q.running = false; }
+  } catch (e) { Q.cancelling.delete(id); show('err', e.message); }
+  pollQueue();
 }
 
-async function runJob(j) {
-  j.status = 'sending'; j.text = 'Starting…'; j.cancelling = false;
-  renderQueue(); renderBadge(); fillJump();
-  const t0 = Date.now();
-  const poll = setInterval(async () => {
-    try {
-      const a = await fetch(`/api/wa/accounts/${encodeURIComponent(j.body.account)}`).then(r => r.json());
-      const p = a.progress;
-      if (j.status !== 'sending' || !p) return;
-      const lines = p.done.map(d => `✓ ${d}`);
-      lines.push(p.state === 'checking number' ? '⏳ Checking the number on WhatsApp…'
-        : p.state === 'waiting' ? '⏳ Waiting a few seconds…'
-        : `⏳ ${p.label}: ${p.state}… (${p.step + 1}/${p.total})`);
-      j.text = `${lines.join('\n')}\n${Math.round((Date.now() - t0) / 1000)} s`;
-      renderQueue();
-    } catch { /* keep last text */ }
-  }, 1000);
-  try {
-    const r = await api('/api/send', { ...j.body, skip: j.skip });
-    j.status = 'done';
-    j.text = r.markError ? `✓ Sent. ⚠ Not marked in sheet (${r.markError}), mark it by hand.`
-      : r.sheetSaved === false ? '✓ Sent. Sheet not reachable, Sent mark will be saved later.'
-      : r.sheetSaved ? '✓ Sent and marked in sheet.' : '✓ Sent.';
-    if (j.body.sheet) {
-      const g = (S.sheets[j.body.sheet] || []).find(x => x.row === j.body.row);
-      if (g) { g.status = 'Sent'; g.sent_at = new Date().toLocaleString('en-IN'); }
-      fillSheetSelect(); updateProgress();
-    }
-  } catch (e) {
-    j.skip = [...new Set([...j.skip, ...(e.sent || [])])];
-    j.status = e.cancelled ? 'cancelled' : 'failed';
-    j.text = `${e.cancelled ? '✕' : '⚠'} ${e.message}` + (j.body.sheet ? '\nNot marked in the sheet.' : '');
-  } finally {
-    clearInterval(poll);
-    renderQueue(); renderBadge(); fillJump(); loadAccounts();
+// Done sends mark their sheet guest as Sent on this page (the sheet itself is marked by the server).
+function applyDone() {
+  for (const j of Q.jobs) {
+    if (j.status !== 'done' || !j.body.sheet) continue;
+    const g = (S.sheets[j.body.sheet] || []).find(x => x.row === j.body.row);
+    if (g && !isSent(g)) { g.status = 'Sent'; g.sent_at = j.finished || new Date().toLocaleString('en-IN'); }
   }
 }
 
+let qPolling = false;
+async function pollQueue() {
+  if (qPolling) return;
+  qPolling = true;
+  try {
+    const r = await api('/api/queue');
+    Q.jobs = r.jobs; Q.paused = r.paused; Q.gap = r.gap; Q.progress = r.progress;
+    for (const id of Q.cancelling) if (!Q.jobs.some(j => j.id === id && j.status === 'running')) Q.cancelling.delete(id);
+    applyDone();
+    renderQueue();
+    const sig = Q.jobs.map(j => `${j.id}:${j.status}`).join(',');
+    if (sig !== Q.sig) {   // something started/finished: refresh the guest list marks
+      const first = Q.sig === null;
+      Q.sig = sig;
+      fillJump(); renderBadge(); fillSheetSelect(); updateProgress();
+      if (!first) loadAccounts();
+    }
+  } catch { /* server restarting: keep the last view */ }
+  finally { qPolling = false; }
+}
+
+function jobText(j) {
+  if (j.status === 'queued')
+    return (j.sent && j.sent.length ? `Waiting… (will skip already sent: ${j.sent.join(', ')})` : 'Waiting…') +
+           (Q.paused ? '\nQueue paused.' : '');
+  if (j.status === 'running') {
+    const p = Q.progress, secs = j.started_ts ? Math.max(0, Math.round(Date.now() / 1000 - j.started_ts)) : 0;
+    if (!p) return `Starting…\n${secs} s`;
+    const lines = (p.done || []).map(d => `✓ ${d}`);
+    lines.push(p.state === 'checking number' ? '⏳ Checking the number on WhatsApp…'
+      : p.state === 'waiting' ? '⏳ Waiting a few seconds…'
+      : `⏳ ${p.label}: ${p.state}… (${p.step + 1}/${p.total})`);
+    return `${lines.join('\n')}\n${secs} s`;
+  }
+  if (j.status === 'done') {
+    const r = j.result || {};
+    return r.markError ? `✓ Sent. ⚠ Not marked in sheet (${r.markError}), mark it by hand.`
+      : r.sheetSaved === false ? '✓ Sent. Sheet not reachable, Sent mark will be saved later.'
+      : r.sheetSaved ? '✓ Sent and marked in sheet.' : '✓ Sent.';
+  }
+  return `${j.status === 'cancelled' ? '✕' : '⚠'} ${j.error || j.status}` + (j.body.sheet ? '\nNot marked in the sheet.' : '');
+}
+
+function jobHtml(j) {
+  const btn = (act, label, extra = '') => `<button data-act="${act}" data-id="${j.id}" ${extra}>${label}</button>`;
+  const cancelling = j.cancelling || Q.cancelling.has(j.id);
+  const buttons =
+    j.status === 'running' ? btn('cancel', cancelling ? 'Cancelling…' : '✕ Cancel', cancelling ? 'disabled' : '')
+    : j.status === 'queued' || j.status === 'done' ? btn('remove', 'Remove')
+    : btn('retry', '↻ Retry') + btn('remove', 'Remove');
+  return `<div class="job ${j.status === 'running' ? 'sending' : j.status}" data-id="${j.id}">
+      <div class="jn">${j.status === 'running' ? '⏳ ' : ''}${esc(j.label || j.body.name)}</div>
+      <div class="jm">${esc(j.meta)}${j.body.sheet ? ` · row ${j.body.row}` : ' · manual'}</div>
+      <div class="js">${esc(jobText(j))}</div>
+      <div class="jb">${buttons}</div></div>`;
+}
+
+const qHtml = new Map();   // job id -> last drawn html: only changed cards are redrawn (keeps clicks working)
 function renderQueue() {
-  const active = Q.jobs.filter(j => j.status === 'queued' || j.status === 'sending').length;
+  const active = Q.jobs.filter(isActive).length;
   const done = Q.jobs.filter(j => j.status === 'done').length;
   $('qCount').textContent = Q.jobs.length ? `· ${active} waiting · ${done} done` : '';
-  if (!Q.jobs.length) { $('qList').innerHTML = '<div class="muted">Queue is empty.</div>'; return; }
-  $('qList').innerHTML = Q.jobs.map(j => {
-    const btn = (act, label, extra = '') => `<button data-act="${act}" data-id="${j.id}" ${extra}>${label}</button>`;
-    const buttons =
-      j.status === 'sending' ? btn('cancel', j.cancelling ? 'Cancelling…' : '✕ Cancel', j.cancelling ? 'disabled' : '')
-      : j.status === 'queued' || j.status === 'done' ? btn('remove', 'Remove')
-      : btn('retry', '↻ Retry') + btn('remove', 'Remove');
-    return `<div class="job ${j.status}">
-      <div class="jn">${j.status === 'sending' ? '⏳ ' : ''}${esc(j.body.name)}</div>
-      <div class="jm">${esc(j.meta)}${j.body.sheet ? ` · row ${j.body.row}` : ' · manual'}</div>
-      <div class="js">${esc(j.text)}</div>
-      <div class="jb">${buttons}</div></div>`;
-  }).join('');
+  $('qPause').textContent = Q.paused ? '▶ Resume' : '⏸ Pause';
+  $('qPause').classList.toggle('primary', Q.paused);
+  $('qNote').textContent = Q.paused
+    ? 'Paused — the item sending now finishes, nothing new starts until you press Resume.'
+    : `Sends one at a time, ${Q.gap} s apart. Keeps going if you close this page; you can keep checking the next guest meanwhile.`;
+  const list = $('qList');
+  if (!Q.jobs.length) { qHtml.clear(); list.innerHTML = '<div class="muted">Queue is empty.</div>'; return; }
+  const want = Q.jobs.map(j => [String(j.id), jobHtml(j)]);
+  const els = [...list.children];
+  if (els.length !== want.length || els.some((el, i) => el.dataset.id !== want[i][0])) {
+    list.innerHTML = want.map(w => w[1]).join('');
+    qHtml.clear(); want.forEach(([id, h]) => qHtml.set(id, h));
+    return;
+  }
+  want.forEach(([id, h], i) => { if (qHtml.get(id) !== h) { els[i].outerHTML = h; qHtml.set(id, h); } });
 }
 
 // ---------- mode ----------
@@ -755,18 +799,14 @@ async function boot() {
   $('qList').onclick = (e) => {
     const b = e.target.closest('button[data-act]');
     if (!b) return;
-    const id = +b.dataset.id;
-    if (b.dataset.act === 'remove') removeJob(id);
-    else if (b.dataset.act === 'retry') retryJob(id);
-    else if (b.dataset.act === 'cancel') cancelJob(id);
+    queueAction(b.dataset.act, +b.dataset.id);
   };
-  $('qClear').onclick = () => { Q.jobs = Q.jobs.filter(j => j.status !== 'done'); renderQueue(); };
-  // the queue lives in this page: warn before closing/reloading while something is still to be sent
-  window.addEventListener('beforeunload', (e) => {
-    if (Q.jobs.some(j => j.status === 'queued' || j.status === 'sending')) { e.preventDefault(); e.returnValue = ''; }
-  });
+  $('qClear').onclick = () => queueCall('POST', '/api/queue/clear-done').catch(e => show('err', e.message)).then(pollQueue);
+  $('qPause').onclick = () => queueCall('POST', `/api/queue/${Q.paused ? 'resume' : 'pause'}`).catch(e => show('err', e.message)).then(pollQueue);
   renderQueue();
   initContacts();
+  pollQueue();
+  setInterval(pollQueue, 1000);
 
   await loadGuests(false);
   renderGuest();
