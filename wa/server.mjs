@@ -9,9 +9,12 @@ import pino from 'pino';
 import makeWASocket, {
   Browsers, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, useMultiFileAuthState,
 } from 'baileys';
+import { countNamed, fileResolver, resolvePhones, searchContacts, socketResolver, userOf } from './contacts.mjs';
 
 const PORT = +process.env.WA_PORT || 3001;
-const AUTH_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'auth');
+const AUTH_DIR = process.env.WA_AUTH_DIR || path.join(path.dirname(fileURLToPath(import.meta.url)), 'auth');
+const OFFLINE = process.env.WA_OFFLINE === '1';   // testing: only load saved contacts, never connect to WhatsApp
+const CONTACTS_MAX_AGE_MS = 24 * 60 * 60 * 1000;  // re-download the phone's contacts on connect when older
 const MIN_GAP_MS = 5000;    // safety gap between two sends from the same number
 const MAX_GAP_MS = 5000;
 const DAILY_WARN = 120;
@@ -53,22 +56,32 @@ function fileMediaCache() {
 }
 
 /**
- * Contact names for the number lookup, kept per account in auth/<id>/contacts.json (never committed):
+ * Contact names for the number lookup and the name/number suggestions, kept per account in
+ * auth/<id>/contacts.json (never committed): {synced, syncedAt, list: {key: {name, notify, verifiedName, phone}}}.
  * "name" = the name saved in the phone's address book (synced from the phone),
- * "notify" = the name the person set on their own WhatsApp (known once they have messaged you).
+ * "notify" = the name the person set on their own WhatsApp (known once they have messaged you),
+ * "phone" = "91XXXXXXXXXX" (resolved from the LID mapping for contacts WhatsApp only gives by LID).
  * Keyed by the number ("91XXXXXXXXXX") or, for contacts WhatsApp only gives by LID, by the LID.
  */
 const contactsFile = (id) => path.join(AUTH_DIR, id, 'contacts.json');
-const userOf = (jid) => String(jid || '').split(/[:@]/)[0];
 function loadContacts(id) {
   try { return JSON.parse(fs.readFileSync(contactsFile(id), 'utf8')); } catch { return { synced: false, list: {} }; }
 }
 function saveContactsSoon(id) {
   const a = accounts[id];
   clearTimeout(a.contactsTimer);
-  a.contactsTimer = setTimeout(() => {
+  a.contactsTimer = setTimeout(async () => {
+    if (accounts[id] !== a) return;
+    await resolveContactPhones(id);
+    a.contactsCount = countNamed(a.contacts.list);
     try { fs.writeFileSync(contactsFile(id), JSON.stringify(a.contacts)); } catch { /* logged out meanwhile */ }
   }, 2000);
+}
+/** Fill in `phone` for entries that have none (LID-only contacts), via the LID store. Never throws. */
+async function resolveContactPhones(id) {
+  const a = accounts[id];
+  const resolver = a.sock && a.keys ? socketResolver(a.sock, a.keys) : fileResolver(path.join(AUTH_DIR, id));
+  try { return await resolvePhones(a.contacts.list, resolver); } catch (e) { logger.error({ err: e.message }, 'phone resolve failed'); return 0; }
 }
 function onContacts(id, list) {
   const a = accounts[id];
@@ -79,20 +92,37 @@ function onContacts(id, list) {
     if (c.notify) info.notify = c.notify;
     if (c.verifiedName) info.verifiedName = c.verifiedName;
     if (!Object.keys(info).length) continue;
+    const phone = c.phoneNumber ? userOf(c.phoneNumber) : /@s\.whatsapp\.net$/.test(c.id || '') ? userOf(c.id) : null;
+    if (phone) info.phone = phone;
     for (const k of new Set(keys)) a.contacts.list[k] = { ...a.contacts.list[k], ...info };
   }
   saveContactsSoon(id);
 }
-/** Once per linked number: download the phone's contact list again (WhatsApp only sends it when first linked). */
-async function syncContacts(id, sock, keys) {
+/**
+ * Download the phone's contact list again (WhatsApp only sends it when first linked). On connect this runs
+ * when never synced or older than 24 h; `force` (Sync now) always runs. Resolves to the new contact count.
+ */
+function syncContacts(id, sock, keys, force = false) {
   const a = accounts[id];
-  if (a.contacts.synced) return;
-  try {
-    await keys.set({ 'app-state-sync-version': { critical_unblock_low: null } });   // start from a full snapshot
-    await sock.resyncAppState(['critical_unblock_low'], false);
-    a.contacts.synced = true;
-    saveContactsSoon(id);
-  } catch (e) { logger.error({ err: e.message }, 'contact sync failed'); }
+  if (!force && a.contacts.syncedAt && Date.now() - a.contacts.syncedAt < CONTACTS_MAX_AGE_MS) return Promise.resolve(a.contactsCount);
+  if (a.syncing) return a.syncing;
+  a.syncing = (async () => {
+    try {
+      await keys.set({ 'app-state-sync-version': { critical_unblock_low: null } });   // start from a full snapshot
+      await sock.resyncAppState(['critical_unblock_low'], false);
+      await new Promise((r) => setTimeout(r, 1500));   // let the buffered contacts.upsert events arrive
+      await resolveContactPhones(id);
+      a.contacts.synced = true;
+      a.contacts.syncedAt = Date.now();
+      a.contactsCount = countNamed(a.contacts.list);
+      saveContactsSoon(id);
+      return a.contactsCount;
+    } catch (e) {
+      logger.error({ err: e.message }, 'contact sync failed');
+      throw e;
+    } finally { a.syncing = null; }
+  })();
+  return a.syncing;
 }
 
 async function connect(id) {
@@ -106,6 +136,7 @@ async function connect(id) {
     getMessage: async (key) => a.sent.get(key.id),   // lets WhatsApp re-request a message if decryption failed
   });
   a.sock = sock;
+  a.keys = state.keys;
   sock.ev.on('creds.update', saveCreds);
   sock.ev.on('contacts.upsert', (list) => onContacts(id, list));
   sock.ev.on('contacts.update', (list) => onContacts(id, list));
@@ -114,7 +145,7 @@ async function connect(id) {
     if (u.connection === 'open') {
       a.state = 'ready'; a.qr = null; a.error = null;
       a.me = sock.user?.id?.split(/[:@]/)[0] || null;
-      setTimeout(() => { if (a.sock === sock) syncContacts(id, sock, state.keys); }, 5000);
+      setTimeout(() => { if (a.sock === sock) syncContacts(id, sock, state.keys).catch(() => {}); }, 5000);
     }
     if (u.connection === 'close') {
       const code = u.lastDisconnect?.error?.output?.statusCode;
@@ -135,14 +166,22 @@ function startAccount(id) {
   if (accounts[id] && accounts[id].state !== 'logged_out') return accounts[id];
   accounts[id] = { state: 'starting', qr: null, me: null, error: null, nextAllowed: 0, day: today(), count: 0, sent: new Map(),
                    mediaCache: fileMediaCache(), progress: null, contacts: loadContacts(id) };
-  connect(id).catch((e) => { accounts[id].state = 'error'; accounts[id].error = e.message; });
-  return accounts[id];
+  const a = accounts[id];
+  a.contactsCount = countNamed(a.contacts.list);
+  resolveContactPhones(id).then((n) => {   // older contacts.json: add phones once
+    a.contactsCount = countNamed(a.contacts.list);
+    if (n) saveContactsSoon(id);
+  });
+  if (OFFLINE) { a.state = 'offline'; return a; }
+  connect(id).catch((e) => { a.state = 'error'; a.error = e.message; });
+  return a;
 }
 
 function view(id, a) {
   return { id, state: a.state, me: a.me, error: a.error, sentToday: a.day === today() ? a.count : 0,
            waitSeconds: Math.max(0, Math.ceil((a.nextAllowed - Date.now()) / 1000)), dailyWarn: DAILY_WARN,
-           progress: a.progress };
+           progress: a.progress, contactsCount: a.contactsCount || 0, contactsSyncedAt: a.contacts.syncedAt || null,
+           contactsSyncing: !!a.syncing };
 }
 
 /** Resolve false if WhatsApp rejects the message (status ERROR) within ERROR_WAIT_MS, true otherwise. */
@@ -286,6 +325,22 @@ app.get('/accounts/:id/lookup', async (req, res) => {
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
+});
+
+/** Download this account's phone contacts again now. */
+app.post('/accounts/:id/contacts/sync', async (req, res) => {
+  const a = accounts[req.params.id];
+  if (!a || a.state !== 'ready') return res.status(409).json({ error: 'Sender not connected' });
+  try {
+    const count = await syncContacts(req.params.id, a.sock, a.keys, true);
+    res.json({ ok: true, contactsCount: count, contactsSyncedAt: a.contacts.syncedAt || null });
+  } catch (e) { res.status(502).json({ error: `Contact sync failed: ${e.message}` }); }
+});
+
+/** Suggestions for the name / number fields: saved contacts of all linked numbers (works offline too). */
+app.get('/contacts/search', (req, res) => {
+  const sources = Object.entries(accounts).map(([id, a]) => ({ id, list: a.contacts?.list }));
+  res.json(searchContacts(sources, String(req.query.q || '')));
 });
 
 app.post('/accounts/:id/cancel', (req, res) => {
