@@ -19,6 +19,7 @@ import pdfgen
 import settings_api
 import queue_worker
 import sheet
+import type_log
 from contacts_api import router as contacts_router
 
 APP = Path(__file__).parent
@@ -223,6 +224,10 @@ def do_send(r: SendReq) -> dict:
             "sent_at": datetime.now().strftime("%d-%m-%Y %H:%M"), "invite": invite,
             "sent_to": phone, "sender": result.get("me") or r.account}
     sheet.log_sent(mark)
+    try:   # guests-by-card Excel file; never fails a send that already went out
+        type_log.record(r.name, phone, invites.get(r.variant)["label"] if r.send_wedding else None)
+    except Exception as e:
+        print(f"type log: {e}")
     saved, mark_error = None, None
     if r.sheet and r.row:
         # The sheet finds the row by row number + the name as it is written in the sheet. If the name was

@@ -6,6 +6,8 @@ wa/node_modules/
 out/
 sent_log.csv
 sent_log_unsaved.csv
+sent_log.backup-*.csv
+type_log_pending.json
 pending_marks.csv
 *.xlsx
 
