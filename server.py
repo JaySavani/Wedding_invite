@@ -16,6 +16,7 @@ from pydantic import BaseModel
 
 import pdfgen
 import sheet
+from contacts_api import router as contacts_router
 
 APP = Path(__file__).parent
 OUT = APP / "out"
@@ -30,6 +31,7 @@ SANGEET_FILENAME = "Savani Family - Sangeet Invitation.pdf"
 
 app = FastAPI()
 app.mount("/out", StaticFiles(directory=OUT), name="out")
+app.include_router(contacts_router)
 
 
 class Stamp(BaseModel):
